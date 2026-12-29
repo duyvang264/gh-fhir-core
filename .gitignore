@@ -1,0 +1,52 @@
+# Maven output, local tools and diagnostics
+target/
+build/
+out/
+.m2/
+*.class
+*.log
+*.hprof
+hs_err_pid*
+*.tmp
+
+# Local PostgreSQL distributions, clusters and data exports
+native17/
+pgdata/
+.pgdata/
+gh-spike.*/
+*.dump
+*.backup
+*.sql.gz
+*.sql.xz
+test-data/
+testdata/
+src/test/resources/fixtures/
+*.ndjson
+*.csv
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+secrets/
+credentials*
+settings.xml
+application-local.*
+application-secrets.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+.pgpass
+
+# IDE and OS metadata
+.DS_Store
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+*.swp

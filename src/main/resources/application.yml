@@ -1,0 +1,15 @@
+spring:
+  application:
+    name: gh-fhir-core
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.elasticsearch.ElasticsearchRestClientAutoConfiguration
+  flyway:
+    enabled: false
+  jpa:
+    hibernate:
+      ddl-auto: none
+    open-in-view: false
+
+server:
+  address: 127.0.0.1
+  port: 8080

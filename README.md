@@ -1,0 +1,184 @@
+# GoldHealth FHIR Core
+
+Current backend for GoldHealth. Start with [AGENTS.md](AGENTS.md), the [shared tracker](../goldhealth-documentation/PROJECT_PROGRESS.md) and the [Sprint 1 plan](../goldhealth-documentation/sprints/sprint-01-patient.md). This workspace has no frontend application or `gh-core` directory.
+
+## Backend foundation spike
+
+**2026-12-28 · Partial · Sprint 1 Planned.** The owner accepted ARCH-01 to ARCH-09 as architectural direction. This authorizes the technical spike only. Keep the [start gates](../goldhealth-documentation/sprints/sprint-01-patient.md#start-conditions) open. See the 2026-12-29 confirmation below for current policy.
+
+The [application](src/main/java/com/goldhealth/fhir/GoldHealthFhirCoreApplication.java) scans com.goldhealth. [R4Foundation](src/main/java/com/goldhealth/fhir/R4Foundation.java) imports HAPI FhirContextR4Config, enables named partitions, rejects cross-partition references and disables expunge. [Configuration](src/main/resources/application.yml) binds to loopback, disables automatic Flyway and Hibernate DDL and excludes the unused Elasticsearch client. [Maven](pom.xml) declares R4 structures, R4 validation resources, JPA and PostgreSQL JDBC directly. H2 database was removed. Other FHIR models remain transitive.
+
+The servlet, JPA server wiring, synthetic identities and migrations are confined to [test sources](src/test/java/com/goldhealth/spike). The packaged JAR contains no spike endpoints. It is not a deployable Patient service. Do not connect it to an existing database. Use only the disposable runner below.
+
+### Evidence and reproduction
+
+**2026-12-28 · PostgreSQL retry.** Java 21.0.10, Maven 3.9.14, macOS arm64. No POM version changes. Default build verified. Earlier failed retries below are historical.
+
+| Compatibility check | Result |
+| --- | --- |
+| Default `mvn package` · 22:47 ICT | **PASS** 5 tests, zero skips, errors or failures. Surefire 3.5.3, launcher 1.12.2. Central HTTP 200, cache writable with approval, loopback bind passed. See target/pg17-default.log. |
+| Earlier `mvn package` | Blocked writing Surefire metadata to the sandboxed Maven cache. Retrying with a writable clone failed resolving the missing Surefire 3.5.3 POM from Central (DNS). |
+| 2026-12-28 22:42 ICT · permission recheck | Plain mvn package failed writing Surefire 3.5.3 metadata (target/default-retry.log). Central DNS and loopback bind failed. sh src/test/pg17.sh exited 1 at docker info (socket EPERM). No container, JDBC connection or PostgresIT run. |
+| Diagnostic package build | **5 tests, zero failures, errors or skips**. Used the managed JUnit 5.12.2 with launcher 1.12.2 from the local Gradle cache in a temporary Maven repository clone. Only Surefire used a CLI version override (3.5.4). See target/recheck.log and target/surefire-reports. |
+| `mvn -Ppg17-spike -Dtest=PostgresIT test` with writable cache | Stopped at Surefire resolution. Offline retry with Surefire 3.5.4 stopped at missing flyway-database-postgresql 11.7.2. PostgresIT compiled during package but did not execute. |
+| Boot 3.5.0, HAPI 8.2.0, ORM 6.6.15.Final, Search 7.2.1.Final | See current PostgreSQL results below. PostgreSQL JDBC 42.7.5 registered. Flyway core 11.7.2 configuration loaded. No evidence requiring version changes. |
+
+Diagnostic command with a prepared temporary repository containing the matching launcher JAR and POM:
+
+```sh
+mvn -o -Dmaven.repo.local="$cache/repo" -Dmaven-surefire-plugin.version=3.5.4 package
+```
+
+| Executed check | Evidence and limits |
+| --- | --- |
+| [FoundationTest](src/test/java/com/goldhealth/spike/FoundationTest.java) | Boot 3.5.0 non-web context without DataSource, R4 Patient definition lookup, JSON round-trip and expunge flag. In-process RestfulServer using generated R4 PatientResourceProvider without DAO returned 200 at /fhir/metadata, FHIR 4.0.1, only Patient with create/read/vread/search-type/update/delete/history-instance. Organization and OperationDefinition reads returned 404. No network listener or live data operation. |
+| [MappingTest](src/test/java/com/goldhealth/spike/MappingTest.java) × 3 | HAPI entity manager bootstrapped ResourceTable and nonempty Hibernate Search mappings using ORM 6.6.15.Final, Search 7.2.1.Final and local-heap Lucene. Missing exactAnalyzer initially prevented startup. [Native HAPI Lucene configurer](src/test/java/com/goldhealth/spike/SpikeJpa.java) resolved this. No JDBC connection. Checked migration inputs, Flyway configuration and rejection of arbitrary database names, URL parameters and invalid port before JDBC. |
+| [PartitionTest](src/test/java/com/goldhealth/spike/PartitionTest.java) | Real RequestPartitionHelperSvc and InterceptorService, synthetic directory and two named identities. Four selected events for scoped create/read, zero read identification callbacks. Servlet read triggered one identification and one additional selection. The test guard blocked mismatched read/create and all-partition read. This proves resolver behavior only. |
+| Full configuration diagnostic | A non-web test bootstrap with a deliberately unconfigured DataSource reached searchParamIdentityCacheSvc and failed acquiring a transaction. The diagnostic exposed missing batch, channel and thread pool imports, now included in PostgresIT. No claim of full JPA startup. |
+
+### PostgreSQL 17 verification
+
+```sh
+mvn package
+sh src/test/pg17.sh
+```
+
+Use a runner with Maven access, OpenSSL and loopback. The [runner](src/test/pg17.sh) accepts PG17_BIN or discovers common PostgreSQL 17 installations (non-root, Python 3). Otherwise it uses a new local Docker postgres:17 container with a random loopback port. Both paths generate credentials and a random database name and clean up only the disposable instance. Do not run the IT directly against an existing database.
+
+**2026-12-28 22:51 ICT · Backend lead · PASS.** Final `mvn package` 5/5 and `PG17_BIN="$PWD/target/native17/bin" sh src/test/pg17.sh` 1/1 (13.04 s), no failures, errors, skips or overrides. Local logs in target/pg17-final-package.log, target/pg17-it.log and target/surefire-reports/com.goldhealth.spike.PostgresIT.txt. Do not publish raw runtime logs.
+
+Docker Desktop reported running but its Unix daemon was unavailable. Used the checksum-checked Maven Central artifact io.zonky.test.postgres:embedded-postgres-binaries-darwin-arm64v8:17.12.0 extracted under target/native17. This temporary directory disappears on clean. Alternatively set PG17_BIN to a local PG17 bin directory. Server, initdb and pg_ctl must be 17. The minimal distribution lacks createdb, so the runner used the PATH client (14.17) against the new cluster only. Cache write and shmget required sandbox approval. Native shutdown completed.
+
+| [PostgresIT](src/test/java/com/goldhealth/spike/PostgresIT.java) | Verified on PostgreSQL 17.12 |
+| --- | --- |
+| Fresh and repeat | HAPI hapi schema 4 tasks, 277 SQL statements then zero. Flyway platform V1 then zero. Checked table placement. |
+| JPA | Two non-web application contexts on one cluster. Batch2JobsConfig supplied missing UrlPartitioner. Loaded global SearchParameter definitions before installing the synthetic guard to avoid rejected internal cache requests. |
+| Patient and partitions | In-process metadata and own read 200, foreign read 404. DAO prefix search one per tenant, foreign reads and vread denied, forged scopes and all-partition search rejected. Create/update/delete storage hooks observed. |
+| Atomicity | Flushed JPA before JDBC count. Patient rows 2 → 3 → 2 and platform probe empty after rollback. |
+| Application restart | Version 2 and v1 readable, changed family hits 1/0, old family zero. Soft delete yielded Gone, three history entries, zero current hits and one surviving BETA hit. |
+
+### Production readiness
+
+**Hold promotion.** Verify version upgrade, least-privilege schema ownership, background cache refresh under enforcement and hook ordering. Application restart covered context recreation only. Docker, PostgreSQL process restart and deployed HTTP remain unverified.
+
+### Production Backend Foundation Readiness Review
+
+**2026-12-28 · Backend lead · Review complete, promotion on hold.** ARCH-01 through ARCH-09 remain accepted. The [PostgreSQL proof](#postgresql-17-verification) supports reuse of the tested stack. No production service or security boundary has passed acceptance. This review inspected the POM, main and test sources, saved Surefire report and `jar tf target/gh-fhir-core-0.0.1-SNAPSHOT.jar`. No new runtime tests or dependency changes. The saved JAR contains two application classes and application.yml, Flyway core and Lucene libraries, no application migration scripts or PostgreSQL Flyway module.
+
+| Classification | Evidence and disposition |
+| --- | --- |
+| Production-ready for reuse within the scaffold | Keep the single Boot entry point, common package scan, shared R4 context and [R4Foundation](src/main/java/com/goldhealth/fhir/R4Foundation.java) settings for UUIDs, client IDs, single soft delete, disabled expunge, named partitions and blocked cross-partition references. Keep DDL and open-in-view off. Verify effective settings in the packaged app. Loopback is a local default. |
+| Spike-only wiring to adapt | Extract the native HAPI JPA, R4 DAO/provider, thread pool, subscription channel and Batch2 imports from [PostgresIT](src/test/java/com/goldhealth/spike/PostgresIT.java). Reuse the HAPI entity manager builder, dialect and analyzer from [SpikeJpa](src/test/java/com/goldhealth/spike/SpikeJpa.java) where needed. Move migration ordering into a controlled deployment step. Replace administrator connections with Boot pooling. Resolve cycles before enabling production wiring. |
+| Spike-only behavior to replace | [SpikeTenant](src/test/java/com/goldhealth/spike/SpikeTenant.java) demonstrates partition checks with synthetic principals. [PatientSurface](src/test/java/com/goldhealth/spike/PatientSurface.java) filters metadata and operation codes. Neither establishes caller identity, field access or conditional request safety. Replace with policy enforcement and test actual routes. |
+| Test-only assets to retain | Disposable [runner](src/test/pg17.sh), fixtures, proxy directory, in-process servlet, spike profiles, local-heap Lucene, circular-reference relaxation, [probe SQL](src/test/resources/db/spike/V1__probe.sql) and all test classes stay outside production. Keep the original regression suite alongside packaged-service tests. |
+| Missing production components | No registered production servlet, authenticated MVC/DAO path, shared validation chain, error renderers, audit store or concurrent write proof. Follow the [package boundaries](#boundaries-and-dependencies) within one artifact. Reuse HAPI for persistence, search, partitions, history and versions. Keep GoldHealth policy and DTO translation separate. |
+
+### Foundation implementation plan
+
+**2026-12-29 · Nguyen Duy Vang, owner and technical reviewer.** [Confirmed decisions](../goldhealth-documentation/sprints/sprint-01-patient.md#confirmation-and-deferrals) preserve ARCH-01–09. GitHub [gh-fhir-core](https://github.com/duyvang264/gh-fhir-core), gh-app and GitHub Actions. New databases only. Keycloak, tenant_id and Asia/Ho_Chi_Minh. Security reviewer TBD. BF-03 remains blocked.
+
+**MRN acceptance.** Both adapters must generate a tenant-unique MRN independently of HAPI logical UUID. BF-10 must plan atomic allocation without a second Patient store or HFJ modifications. BF-31 must race both paths and test rollback, edits, deletion and isolation. A preliminary search cannot guarantee uniqueness. Issuer convention and number lifecycle still need contract detail.
+
+Delivery sequence subject to the existing [start conditions](../goldhealth-documentation/sprints/sprint-01-patient.md#start-conditions). P0 blocks the stated milestone. P1 is conditional follow-up. Only phase 0 occurs before the start decision. The plan adds no start gates. Tasks describe future work.
+
+| Phase / ID | Status · priority | Owner · dependencies | Acceptance criteria and test strategy |
+| --- | --- | --- | --- |
+| 0 / BF-00 | Done · P0 | Backend · saved spike | Review and classification above. Baseline remains 5/5 default and 1/1 isolated IT. |
+| 0 / BF-01 | [Decisions approved, gate evidence open](../goldhealth-documentation/sprints/sprint-01-patient.md#bf-01-and-bf-02-decision-register) · P0 | Tech lead · BF-00, S1-A | Record source revision, frontend location, owners, stack, CI and deployment plan. Review migration role matrix, upgrade source, recovery procedure and search support matrix. Identify a synthetic upgrade fixture and expected comparisons. |
+| 0 / BF-02 | [Decisions approved, gate evidence open](../goldhealth-documentation/sprints/sprint-01-patient.md#bf-01-and-bf-02-decision-register) · P0 | Product, FHIR, Security, QA · BF-00, S1-B/C/D | Resolve Patient contract, protected merge, preconditions, validation and audit choices in owning files. Review IdP, claim, membership, service accounts, denial precedence and UI actions. Walk through two tenants and a restricted editor with expected outcomes. Record approved deferrals. |
+| 0 / BF-03 | Waiting · P0 | Sprint owner · BF-01/02 and S1-A–D | Check dated approvals, sequence and DoD. Record S1-E in sprint, tracker and roadmap together before implementation. |
+| 1 / BF-10 | Planned · P0 | Backend + DB owner · BF-03 | Provision hapi and platform schemas and named partitions explicitly. Run matching HAPI tasks then platform Flyway with scoped owners. Resolve test-scoped Flyway PostgreSQL availability for the chosen migration runner. Test fresh, repeat, upgrade and failure recovery as below. |
+| 1 / BF-11 | Planned · P0 | Backend · BF-10 | Wire shared R4 JPA with one pooled datasource and transaction manager. Boot packaged service twice without test profiles, administrator credentials or circular override. Verify DAO lookup, schema selection, disabled expunge and closed routes. Fail startup on incompatible schema. |
+| 1 / BF-12 | Planned · P0 | Backend · BF-11 | Prove durable search and internal refresh isolation below. Compare IDs, totals and old index removal after update, restart and rebuild. |
+| 2 / BF-20 | Planned · P0 | Security + Backend · BF-11 | Use Spring Security resource server on both paths. Validate issuer, audience, signature and time bounds. Bind one verified tenant to a provisioned partition. Exercise expired, wrong audience, unknown membership, forged scope and service cases. No Patient DAO access for rejected identity. |
+| 2 / BF-21 | Planned · P0 | Backend + FHIR · BF-20 | Share action, field and reference policy, R4 instance validator and terminology support. Authorize before disclosure, validate final candidate before Patient rules. Test malformed input, gated references, hidden fields and denied filters. Check safe Problem Details and OperationOutcome including pre-servlet failures and correlation IDs. |
+| 2 / BF-22 | Planned · P0 | Backend + Security · BF-20 | Append platform audit in the HAPI transaction. Trace hook order and commit. Inject audit failure and late rollback, assert zero committed change or success event. Verify independent denial audit, projected read/search outcomes, restricted audit reads and no sensitive logs. |
+| 3 / BF-30 | Planned · P0 | Patient team · BF-12/21/22 | During Sprint 1 wire only approved Patient interactions via generated provider and MVC service on the same DAO. Run both directions over HTTP. Compare metadata to direct routes, history, soft delete, protected round trips and paging. Reject unapproved conditional writes, upsert and restore. |
+| 3 / BF-31 | Planned · P0 | QA + Backend · BF-30 | Race REST and FHIR using one version and a synchronization barrier. Assert one commit, one version increment and one success audit. Check stale responses against approved contract, identical PUT, delete races and unchanged hidden content. Run all negative tenant cases on both paths. |
+| 3 / BF-32 | Planned · P0 | Tech lead + QA · BF-31 | Archive sanitized CI results with revision, versions, migrations, grants, recovery, cache and HTTP matrix. Repeat baseline and packaged tests on isolated PostgreSQL 17. Review remaining risks before recommending production. Sprint DoD still applies. |
+| 4 / BF-40 | Deferred · P1 | Platform lead · BF-32 | Revisit distributed full-text indexing and horizontal cache coordination before multi-node rollout or new search requirements. Until reviewed, restrict deployment to proven topology and filters. Require failover, rebuild and cross-node isolation tests before expansion. |
+
+### Foundation risk decisions
+
+- **Upgrade and recovery (BF-10).** Repeat migration on a fresh schema proves idempotence only. First install only. Capture the baseline for a future supported upgrade. Restore a synthetic snapshot into a disposable target, migrate, compare both tenants' IDs, versions, deleted history, search and platform records. Inject interruption and rehearse restore. Keep application schema upgrade and PostgreSQL major-version upgrade evidence separate.
+- **Database grants (BF-10/11).** Test DDL under separate schema owners. Runtime needs reviewed HAPI table and sequence access and scoped platform access. Prove startup and writes under runtime grants, deny DDL, migration history edits and audit updates/deletes. Inspect default grants on newly migrated objects. Keep Flyway auto-run disabled in the serving process. The spike proved table placement only.
+- **Search and cache (BF-12/20).** Map approved filters to native PostgreSQL search indexes first. Family search after context restart leaves Lucene durability unproven. For required full-text features prove a persistent backend, or keep unsupported features closed pending scope review. Restart the process with empty caches and test rebuild from persisted resources. Force SearchParameter refresh after the guard is active. Separate internal metadata access from tenant Patient access. Recheck partition, permissions and projections on cached pages, revoked access and replay by another tenant.
+- **Identity and authorization (BF-20/21).** Use Keycloak and tenant_id. Security must review grant mapping and membership. Explicit SystemRequestDetails can bypass identification. Check selected scope against immutable caller context for all DAO operations including history. Reject default, all and mismatched partitions. Exercise tenant switching, foreign IDs, totals and denied edits. The global cache warm-up in the spike cannot authorize internal requests.
+- **Transaction and concurrency (BF-22/31).** The probe proves atomic rollback on a shared connection. Hook presence alone leaves ordering and commit outcomes open. Use Spring transaction participation and native HAPI version checks. Do not retry stale updates with a refreshed version. Confirm expected HTTP mapping with S1-B/C before locking tests.
+
+
+## Shared Platform architecture review
+
+**Accepted direction, 2026-12-28.** ARCH-01 single deployment and module, ARCH-02 candidate stack, ARCH-03 separate schemas, ARCH-04 OAuth2/OIDC token tenant, ARCH-05 named partition per tenant, ARCH-06 protected and FHIR-only content preservation with no implicit reactivation, ARCH-07 optimistic concurrency, ARCH-08 transactional writes and separate denial audit, ARCH-09 shared and resource package boundaries. See [Patient contracts](../goldhealth-documentation/resources/patient/README.md) for outstanding details.
+
+### Dependency evidence
+
+From this directory, `mvn -o dependency:tree -Dverbose` resolved the **pre-spike** graph from local cache. The current dependency changes are recorded above. Compare the same output after any POM change. Success here establishes dependency selection only.
+
+| Effective graph | Consequence and proposed check after approval |
+| --- | --- |
+| Java target 21, Boot parent 3.5.0, HAPI 8.2.0. R5 direct, R4, R4B and R4 validation resources transitive | Declare R4 directly instead of R5. Use one configured R4 FhirContext for server, DAO, JSON parser and validator. Preserve cross-version internals required by HAPI. Prove R4 4.0.1 via metadata, round-trip and an incompatible payload. |
+| Hibernate ORM 6.6.15.Final selected over requests including 6.6.4.Final and 6.6.0.Final. Hibernate Search mapper ORM 7.2.1.Final | Version mediation is a compatibility risk. Keep Boot management for the first trial. Exercise entity bootstrap, indexing, queries, concurrent writes and restart before considering an override. No evidence yet of a linkage failure. |
+| H2 2.3.232 runtime, PostgreSQL JDBC 42.7.5 transitive (requested 42.7.4), HAPI SQL migrate 8.2.0, Flyway core 11.7.2 (requested 10.20.1) | Remove H2 from deployment, declare JDBC explicitly. Verify PostgreSQL 17 with matching Flyway PostgreSQL module (absent from tree), HAPI migrator and platform migrations. Avoid automatic migration against the wrong schema. |
+| No Spring Security resource server in tree | Plan Boot-managed bearer token support. Check issuer, audience, token validity and error handling on both servlet paths before enabling patient access. |
+
+### Boundaries and dependencies
+
+One Maven artifact and one Boot process keep request policy and writes in one transaction boundary. The cost is coordinated releases and scaling. No network call between APIs, generic CRUD framework or second Patient model for persistence.
+
+```text
+Bearer token → Spring Security → caller + one tenant + action policy
+  ├─ /api/v1/patients → MVC → PatientApplicationService → R4 mapper / search map ─┐
+  └─ /fhir/Patient → RestfulServer → HAPI R4 PatientResourceProvider ──────────────┤
+                                                                    DaoRegistry ↓
+                             IFhirResourceDao<Patient> + scoped RequestDetails
+                              ├─ storage hooks → Patient rules + shared policy
+                              ├─ HAPI JPA → PostgreSQL hapi
+                              └─ transactional write audit → PostgreSQL platform
+Both adapters → authorized projections, read/denial audit and protocol-specific errors
+```
+
+Proposed packages under `com.goldhealth`. Keep the existing `fhir.GoldHealthFhirCoreApplication` and explicitly scan the common root so sibling beans are discovered. Verify HAPI configuration imports separately. Create packages only with their first concrete use.
+
+| Package | Responsibility and dependency direction |
+| --- | --- |
+| fhir | Boot wiring, R4 context, JPA configuration, storage and partition settings, DAO registry, servlet, metadata and HAPI hook registration. Composition selects Patient explicitly. |
+| platform.security | Authentication, immutable caller context, tenant resolution, shared permission checks and field access decisions. No Patient field names here. |
+| platform.audit | Append audit records and provide tenant-scoped, authorized audit reads. |
+| platform.validation, platform.error | R4 validation support and shared issue mapping. MVC advice emits Problem Details. HAPI emits OperationOutcome. Security failures before either servlet use the same renderers. |
+| platform.dto | Only reused value records from the [mapping contract](../goldhealth-documentation/resources/patient/data-model.md), e.g. IdentifierDto, HumanNameDto, ContactPointDto and AddressDto. Keep FHIR types inside the FHIR and application layers. |
+| patient.api, patient.api.dto | Controller, request presence tracking, PatientDto and PatientSummaryDto. No direct persistence. |
+| patient | PatientApplicationService, PatientDtoMapper, search translation, permission mapping, lifecycle and business rules. Patient storage hooks call these rules without invoking MVC. Use the native DAO interface directly. |
+
+### Storage and trust boundary
+
+Propose one PostgreSQL 17 database. Provision schemas and restricted roles first. Point the matching HAPI migrator and JPA session at `hapi` for resources, versions, partition definitions, search and indexes. Scope a separate Flyway history and platform scripts to `platform` for `gh_audit_event` and any approved tenant mapping. Use schema-qualified platform SQL on the same transactional connection for writes. No Flyway ownership of HAPI tables, ORM schema updates, direct HFJ writes or Patient copy. Test empty install, upgrade, restart and rollback with the actual migration tools.
+
+1. Resolve exactly one provisioned named partition from a verified token claim. Reject absent tenant before DAO access. Never select a tenant from request parameters, headers other than the token, body or path. Fail closed on unknown mapping. For authorized operations treat a foreign ID like an absent ID. Apply the same checks to service clients.
+2. FHIR requests use partition identification hooks. MVC constructs SystemRequestDetails.forRequestPartitionId with the resolved partition and carries trusted actor, action and correlation data in request context. Require this context at Patient storage entry. Reject missing, default, all-partition and mismatched scopes. Never rely solely on a thread-local or a servlet hook.
+3. Enforce [operation permissions](../goldhealth-documentation/resources/patient/permissions.md) before access, then compare proposed field changes against the full stored version. Enforce search and read permissions before computing results or totals. Restrict filters and sorting on hidden data. Recheck tenant and caller scope on paging, cache reuse, vread and audit access.
+4. Keep the original resource private. Project copies for responses including Bundle entries, write representations and historical reads. Review narrative, extensions, diagnostics and links for disclosure. Deny unsafe projections pending field policy. Exclude payloads, tokens and query values from logs.
+
+### Patient flows
+
+**Application REST.** Authenticate and authorize → parse the DTO with field presence → load the full current Patient for an edit → map onto a copy → validate → invoke the scoped DAO → map the authorized result. Translate list filters to SearchParameterMap and map the returned page to summaries. Activation and deactivation use the same versioned update path with dedicated permission. Read the audit trail from the platform store under its own permission.
+
+**FHIR REST.** Register the generated R4 Patient provider and approved metadata/validation operations only. Check interaction, parameters and permission before execution. Strictly parse FHIR JSON and validate the R4 input. Delegate CRUD, vread, search and paging to JPA. Reject unsupported interactions including conditional writes, PATCH, batch, transaction, history rewrite and expunge. Limit generated metadata to actual routes and supported searches. Test direct calls as well as metadata. A hidden capability alone does not disable a route.
+
+**Common invariants for review**
+
+- Layer 1 uses the same FhirValidator, R4 profiles, terminology and instance validator on both paths. Stop on errors before Layer 2. Validate the final mapped candidate including defaults. Use [validation.md](../goldhealth-documentation/resources/patient/validation.md) for issue codes and warnings. On storage writes run applicable Patient rules including modifier, identifier and lifecycle checks. Keep GH-P60 duplicate warnings pending a uniqueness decision. For non-writing $validate, invoke applicable Layer 2 checks explicitly.
+- Enforce the Sprint 1 target allowlist before lookup, including nested references. Reject managingOrganization, generalPractitioner, contact.organization and identifier.assigner pointing to unserved resources. Keep link and contained restrictions. Prevent external, logical or cross-partition references from bypassing checks. Never resolve arbitrary URLs.
+- Apply M-2/M-3. Replace only writable mapped fields. Preserve hidden and unmapped content including extensions nested in repeating elements. Match entries by stable identity where available. Reject ambiguous destructive replacements. Distinguish omission, null, empty and false. Reject unauthorized changes and incomplete FHIR PUT from restricted views. Apply active=true only on create. Preserve omitted active on REST update and reject ambiguous FHIR replacement of inactive state. Check patient:deactivate in either direction. Keep deceased independent.
+- REST PUT requires version or If-Match. Reject conflicting inputs. Require FHIR PUT If-Match. Pass the expected version to HAPI on the versioned ID and verify atomic conflict detection, including concurrent requests through different APIs. Never retry by silently substituting a newer version. Require If-Match on both deletes and REST lifecycle actions. Block unknown-ID PUT and resurrection before write. Use native soft delete, retain history, disable expunge and test current FHIR 410 versus REST 404 for same-tenant deletion.
+- Map the same safe issue to application/problem+json or R4 OperationOutcome with request ID. Verify 401/403/404 precedence, validation status by layer and stale REST 409 versus FHIR 412. Follow [api.md](../goldhealth-documentation/resources/patient/api.md) for response shapes. Do not expose exception messages.
+
+### Audit and verification
+
+Use [verified hook locations](../goldhealth-documentation/resources/patient/hapi.md#interceptors) to append immutable GH-P70–73 write events in the persistence transaction. Record actor, tenant, API, request, action, resource, before/after versions, timestamp and changed paths. Verify rollback leaves no success event. Record allow/deny outcomes separately so denied or rolled-back requests remain auditable. Capture read/search results at each adapter after projection, including empty pages. Avoid double counting internal reads and page callbacks. Record returned IDs and count per page. Fail closed on mandatory audit failure. Review retention before production.
+
+### Reuse and review sequence
+
+Follow the [Sprint 1 sequence and decision owners](../goldhealth-documentation/sprints/sprint-01-patient.md#implementation-plan). First prove partition, version and audit behavior through both entry points. Treat a missing hook, unsafe partial replacement or inconsistent rollback as a release blocker.
+
+In [Sprint 2](../goldhealth-documentation/sprints/sprint-02-organization-practitioner.md), add Organization then Practitioner R4 providers, resource DTOs, mappings, search allowlists, rules and permission maps. Reuse the same context, DAO registry, tenant resolution, validator, error renderers, audit and two-tenant contract cases. Verify Practitioner qualification.issuer against a served same-tenant Organization. Enable Patient references only for delivered targets after synchronizing metadata, API, UI and examples. PractitionerRole remains gated. No Sprint 2 provider or placeholder package belongs in Sprint 1.
