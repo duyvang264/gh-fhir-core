@@ -46,8 +46,10 @@ class SchemaOwnersIT {
         }
     }
 
-    @Test
-    void firstInstallAndRepeatWithSeparateOwners() throws Exception {
+    record Database(JdbcTemplate admin, DriverManagerDataSource hapi, DriverManagerDataSource platform,
+                    DriverManagerDataSource runtime, DriverManagerDataSource provisioner) {}
+
+    Database bootstrap() {
         var root = new DriverManagerDataSource(url, "gh_spike", System.getenv("GH_SPIKE_PASSWORD"));
         var admin = new JdbcTemplate(root);
         assertEquals(17, admin.queryForObject("select current_setting('server_version_num')::int / 10000", Integer.class));
@@ -59,6 +61,17 @@ class SchemaOwnersIT {
         new TransactionTemplate(new DataSourceTransactionManager(root))
                 .executeWithoutResult(status -> bootstrap.execute(root));
 
+        return new Database(admin, hapi, platform, runtime, provisioner);
+    }
+
+    @Test
+    void firstInstallAndRepeatWithSeparateOwners() throws Exception {
+        var db = bootstrap();
+        var admin = db.admin();
+        var hapi = db.hapi();
+        var platform = db.platform();
+        var runtime = db.runtime();
+        var provisioner = db.provisioner();
         var tenants = Map.of("ALPHA", 101, "BETA", 102);
         var job = new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-jar",
                 "target/gh-fhir-core-0.0.1-SNAPSHOT.jar", "migrate")
@@ -156,7 +169,7 @@ class SchemaOwnersIT {
         }
     }
 
-    private ConfigurableApplicationContext storage(DriverManagerDataSource login) {
+    static ConfigurableApplicationContext storage(DriverManagerDataSource login) {
         return new SpringApplicationBuilder(GoldHealthFhirCoreApplication.class)
                 .profiles("storage").web(WebApplicationType.NONE)
                 .initializers(context -> context.getEnvironment().getPropertySources().addFirst(

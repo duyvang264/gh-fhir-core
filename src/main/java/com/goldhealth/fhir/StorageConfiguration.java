@@ -65,8 +65,11 @@ class StorageConfiguration {
     }
 
     @Bean
-    static BeanFactoryPostProcessor validationChainStartup() {
+    static BeanFactoryPostProcessor storageBootstrap() {
         return beans -> {
+            var registry = (AbstractBeanDefinition) beans.getBeanDefinition("searchParamRegistry");
+            registry.setInstanceSupplier(() -> new PatientSearchParameters(
+                    beans.getBean(ca.uhn.fhir.jpa.searchparam.registry.SearchParameterCanonicalizer.class)));
             var definition = (AbstractBeanDefinition) beans.getBeanDefinition("myJpaValidationSupportChain");
             definition.setInstanceSupplier(() -> new StorageValidationChain(
                     beans.getBean(FhirContext.class), beans.getBean(CacheConfiguration.class)));

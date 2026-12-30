@@ -4,7 +4,10 @@ set -eu
 cd "$(dirname "$0")/../.."
 umask 077
 test_class=PostgresIT
-if [ "${1:-}" = "--schema-owners" ]; then
+if [ "${1:-}" = "--durable-search" ]; then
+  test_class=DurableSearchIT
+  shift
+elif [ "${1:-}" = "--schema-owners" ]; then
   test_class=SchemaOwnersIT
   shift
 fi

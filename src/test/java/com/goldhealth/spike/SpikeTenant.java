@@ -40,9 +40,16 @@ enum SpikeTenant {
 
     public static class Guard {
         int selections;
+        int metadataSelections;
 
         @Hook(Pointcut.STORAGE_PARTITION_SELECTED)
-        public void selected(RequestDetails request, RequestPartitionId scope) {
+        public void selected(RequestDetails request, RequestPartitionId scope,
+                             ca.uhn.fhir.context.RuntimeResourceDefinition definition) {
+            if (definition != null && "SearchParameter".equals(definition.getName())
+                    && request instanceof SystemRequestDetails && scope != null && scope.isDefaultPartition()) {
+                metadataSelections++;
+                return;
+            }
             selections++;
             if (request == null || !(request.getUserData().get(PRINCIPAL) instanceof SpikeTenant tenant)
                     || scope == null || scope.isAllPartitions()

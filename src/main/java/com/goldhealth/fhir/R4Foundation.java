@@ -13,6 +13,11 @@ public class R4Foundation {
     @Bean
     JpaStorageSettings storageSettings() {
         var settings = new JpaStorageSettings();
+        // Structured search uses transactional HAPI JPA indexes, never an in-memory Lucene fallback.
+        settings.setAllowContainsSearches(true);
+        settings.setDefaultTotalMode(ca.uhn.fhir.rest.api.SearchTotalModeEnum.ACCURATE);
+        settings.setReuseCachedSearchResultsForMillis(null);
+        settings.setMatchUrlCache(false);
         settings.setExpungeEnabled(false);
         settings.setDeleteEnabled(true);
         settings.setAllowMultipleDelete(false);
