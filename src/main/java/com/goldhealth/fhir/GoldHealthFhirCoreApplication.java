@@ -11,6 +11,14 @@ public class GoldHealthFhirCoreApplication {
             com.goldhealth.platform.db.DatabaseMigration.run(System.getenv());
             return;
         }
+        if (args.length == 1 && "verify-storage".equals(args[0])) {
+            try (var context = new org.springframework.boot.builder.SpringApplicationBuilder(
+                    GoldHealthFhirCoreApplication.class).profiles("storage")
+                    .web(org.springframework.boot.WebApplicationType.NONE).run()) {
+                context.getBean(StorageConfiguration.class);
+            }
+            return;
+        }
         SpringApplication.run(GoldHealthFhirCoreApplication.class, args);
     }
 }

@@ -92,13 +92,10 @@ class PostgresIT {
     }
 
     private ConfigurableApplicationContext start() {
-        return start(new DriverManagerDataSource(url + "?currentSchema=hapi", "gh_spike", password));
-    }
-
-    static ConfigurableApplicationContext start(javax.sql.DataSource source) {
         return new SpringApplicationBuilder(GoldHealthFhirCoreApplication.class, Server.class)
                 .profiles("spike", "pg17").web(WebApplicationType.NONE)
-                .initializers(app -> app.getBeanFactory().registerSingleton("dataSource", source))
+                .initializers(app -> app.getBeanFactory().registerSingleton("dataSource",
+                        new DriverManagerDataSource(url + "?currentSchema=hapi", "gh_spike", password)))
                 .run("--spring.main.allow-circular-references=true");
     }
 

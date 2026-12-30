@@ -3,6 +3,7 @@ package com.goldhealth.spike;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
+import com.goldhealth.fhir.GoldHealthFhirCoreApplication;
 import com.goldhealth.platform.db.DatabaseMigration;
 import com.goldhealth.platform.db.MrnAllocator;
 import java.sql.SQLException;
@@ -14,6 +15,9 @@ import java.util.stream.IntStream;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Patient;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -109,19 +113,68 @@ class SchemaOwnersIT {
         denied(runtime, "truncate platform.gh_audit_event");
         new JdbcTemplate(hapi).execute("create table hapi.future_object(id int)");
         denied(runtime, "select * from hapi.future_object");
+        for (int i = 0; i < 2; i++) packagedStorage(runtime, "boot" + i, true);
+        admin.update("update platform.flyway_schema_history set success=false where version='2'");
+        try {
+            packagedStorage(runtime, "incompatible", false);
+        } finally {
+            admin.update("update platform.flyway_schema_history set success=true where version='2'");
+        }
+        int rank = admin.queryForObject("""
+                insert into hapi."HFJ_MIGRATION"
+                (installed_rank,version,description,type,script,installed_by,installed_on,execution_time,success)
+                select max(installed_rank)+1,'9.0.0','synthetic','SQL','probe','test',current_date,0,true
+                from hapi."HFJ_MIGRATION" returning installed_rank
+                """, Integer.class);
+        try {
+            packagedStorage(runtime, "incompatible-hapi", false);
+        } finally {
+            assertEquals(1, admin.update("delete from hapi.\"HFJ_MIGRATION\" where installed_rank=?", rank));
+        }
         race(runtime);
         var baseline = seed(runtime);
         restore(admin, runtime, hapi, platform, provisioner, baseline);
     }
 
+    private void packagedStorage(DriverManagerDataSource runtime, String label, boolean expected) throws Exception {
+        var log = java.nio.file.Path.of("target/storage-" + label + ".log");
+        var job = new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-jar",
+                "target/gh-fhir-core-0.0.1-SNAPSHOT.jar", "verify-storage")
+                .redirectErrorStream(true).redirectOutput(log.toFile());
+        job.environment().clear();
+        job.environment().put("SPRING_DATASOURCE_URL", url);
+        job.environment().put("SPRING_DATASOURCE_PASSWORD", runtime.getPassword());
+        var process = job.start();
+        try {
+            assertTrue(process.waitFor(120, TimeUnit.SECONDS));
+            assertEquals(expected, process.exitValue() == 0, log.toString());
+            String output = java.nio.file.Files.readString(log);
+            if (!expected) assertTrue(output.contains("Incompatible storage baseline"));
+            else assertFalse(output.contains(" ERROR "), log.toString());
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    private ConfigurableApplicationContext storage(DriverManagerDataSource login) {
+        return new SpringApplicationBuilder(GoldHealthFhirCoreApplication.class)
+                .profiles("storage").web(WebApplicationType.NONE)
+                .initializers(context -> context.getEnvironment().getPropertySources().addFirst(
+                        new org.springframework.core.env.MapPropertySource("disposable", Map.of(
+                                "spring.datasource.url", login.getUrl(),
+                                "spring.datasource.username", login.getUsername(),
+                                "spring.datasource.password", login.getPassword()))))
+                .run();
+    }
+
     private record Baseline(IdType alpha, IdType beta) {}
 
     private Baseline seed(DriverManagerDataSource runtime) {
-        try (var app = PostgresIT.start(runtime)) {
+        try (var app = storage(runtime)) {
             PostgresIT.tenantHooks(app).registerInterceptor(new Guard());
             var dao = app.getBean(DaoRegistry.class).getResourceDao(Patient.class);
             var sql = new JdbcTemplate(app.getBean(javax.sql.DataSource.class));
-            var allocator = new MrnAllocator(runtime);
+            var allocator = app.getBean(MrnAllocator.class);
             var tx = new TransactionTemplate(app.getBean(PlatformTransactionManager.class));
             String audit = """
                     insert into platform.gh_audit_event(event_id, tenant_id, actor_id, actor_type, action,
@@ -183,7 +236,7 @@ class SchemaOwnersIT {
         assertEquals(baseline.alpha.getIdPart(), sql.queryForObject("select resource_id from platform.gh_audit_event", String.class));
         var tx = new TransactionTemplate(new DataSourceTransactionManager(recovered));
         assertEquals("MRN-00000018", tx.execute(status -> new MrnAllocator(recovered).allocate(ALPHA.id)));
-        try (var app = PostgresIT.start(recovered)) {
+        try (var app = storage(recovered)) {
             PostgresIT.tenantHooks(app).registerInterceptor(new Guard());
             var dao = app.getBean(DaoRegistry.class).getResourceDao(Patient.class);
             assertThrows(ResourceGoneException.class, () -> dao.read(baseline.alpha, ALPHA.request()));
