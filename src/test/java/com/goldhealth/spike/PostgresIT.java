@@ -92,26 +92,29 @@ class PostgresIT {
     }
 
     private ConfigurableApplicationContext start() {
+        return start(new DriverManagerDataSource(url + "?currentSchema=hapi", "gh_spike", password));
+    }
+
+    static ConfigurableApplicationContext start(javax.sql.DataSource source) {
         return new SpringApplicationBuilder(GoldHealthFhirCoreApplication.class, Server.class)
                 .profiles("spike", "pg17").web(WebApplicationType.NONE)
-                .initializers(app -> app.getBeanFactory().registerSingleton("dataSource",
-                        new DriverManagerDataSource(url + "?currentSchema=hapi", "gh_spike", password)))
+                .initializers(app -> app.getBeanFactory().registerSingleton("dataSource", source))
                 .run("--spring.main.allow-circular-references=true");
     }
 
-    private static IInterceptorService tenantHooks(ConfigurableApplicationContext app) {
+    static IInterceptorService tenantHooks(ConfigurableApplicationContext app) {
         // HAPI loads global SearchParameter definitions using an internal request.
         app.getBean(ISearchParamRegistry.class).getActiveSearchParams("Patient");
         return app.getBean(IInterceptorService.class);
     }
 
-    private static Patient synthetic(String value) {
+    static Patient synthetic(String value) {
         var patient = new Patient().setActive(true);
         patient.addName().setFamily(value);
         return patient;
     }
 
-    private static void checkPage(IFhirResourceDao<Patient> dao, SpikeTenant tenant, String expected) {
+    static void checkPage(IFhirResourceDao<Patient> dao, SpikeTenant tenant, String expected) {
         var page = dao.search(SearchParameterMap.newSynchronous("family", new StringParam("Synthetic")),
                 tenant.request());
         assertEquals(1, page.size());

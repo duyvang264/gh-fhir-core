@@ -3,6 +3,11 @@
 set -eu
 cd "$(dirname "$0")/../.."
 umask 077
+test_class=PostgresIT
+if [ "${1:-}" = "--schema-owners" ]; then
+  test_class=SchemaOwnersIT
+  shift
+fi
 unset PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS PGDATABASE PGPORT PGHOST PGUSER PGDATA
 if [ -z "${PG17_BIN:-}" ]; then
   for dir in /opt/homebrew/opt/postgresql@17/bin /usr/local/opt/postgresql@17/bin /usr/lib/postgresql/17/bin; do
@@ -63,4 +68,7 @@ else
   GH_SPIKE_PORT=${GH_SPIKE_PORT#127.0.0.1:}
 fi
 export GH_SPIKE_PORT
-mvn "$@" -Ppg17-spike -Dtest=PostgresIT test
+if [ "$test_class" = SchemaOwnersIT ]; then
+  mvn "$@" -DskipTests package
+fi
+mvn "$@" -Ppg17-spike -Dtest="$test_class" test
