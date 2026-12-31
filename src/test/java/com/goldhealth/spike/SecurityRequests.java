@@ -17,6 +17,7 @@ abstract class SecurityRequests {
         var request = new MockHttpServletRequest("GET", path);
         request.setServletPath(path);
         request.addHeader("X-Tenant-Id", "BETA");
+        request.addHeader("X-Request-Id", "bf21-test");
         if (token != null) request.addHeader("Authorization", "Bearer " + token);
         var response = new MockHttpServletResponse();
         boolean[] called = {false};
@@ -26,6 +27,20 @@ abstract class SecurityRequests {
         });
         assertEquals(status, response.getStatus(), path);
         assertEquals(status == 200, called[0]);
+        if (status == 401 || status == 403) {
+            assertEquals("bf21-test", response.getHeader("X-Request-Id"));
+            var body = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.getContentAsString());
+            String expected = status == 401 ? "login" : "forbidden";
+            if (path.equals(FHIR)) {
+                assertEquals("application/fhir+json", response.getContentType().split(";")[0]);
+                assertEquals("OperationOutcome", body.path("resourceType").asText());
+                assertEquals(expected, body.at("/issue/0/code").asText());
+            } else {
+                assertEquals("application/problem+json", response.getContentType().split(";")[0]);
+                assertEquals("bf21-test", body.path("requestId").asText());
+                assertEquals(expected, body.at("/errors/0/code").asText());
+            }
+        }
         assertNull(SecurityContextHolder.getContext().getAuthentication());
     }
 

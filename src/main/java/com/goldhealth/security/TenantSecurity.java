@@ -1,6 +1,8 @@
 package com.goldhealth.security;
 
 import ca.uhn.fhir.interceptor.api.IInterceptorService;
+import com.goldhealth.patient.PatientErrors;
+import com.goldhealth.patient.PatientProblem;
 import java.net.URI;
 import java.util.Collection;
 import java.util.HashSet;
@@ -60,7 +62,13 @@ public class TenantSecurity {
 
     @Bean
     SecurityFilterChain protectedRoutes(HttpSecurity http, MembershipDirectory directory, JdbcTemplate sql,
-            JwtDecoder decoder) throws Exception {
+            JwtDecoder decoder, PatientErrors errors) throws Exception {
+        org.springframework.security.web.AuthenticationEntryPoint login = (request, response, failure) -> {
+            response.setHeader("WWW-Authenticate", "Bearer");
+            errors.write(request, response, new PatientProblem(PatientProblem.Kind.LOGIN, null));
+        };
+        org.springframework.security.web.access.AccessDeniedHandler forbidden = (request, response, failure) ->
+                errors.write(request, response, new PatientProblem(PatientProblem.Kind.FORBIDDEN, null));
         return http.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(rules -> rules.requestMatchers("/api/v1/**", "/fhir/**")
@@ -68,7 +76,9 @@ public class TenantSecurity {
                                 authentication.get() instanceof JwtAuthenticationToken token
                                 && token.getDetails() instanceof TenantAccess))
                         .anyRequest().denyAll())
-                .oauth2ResourceServer(server -> server.jwt(jwt -> jwt.decoder(decoder)
+                .exceptionHandling(handler -> handler.authenticationEntryPoint(login).accessDeniedHandler(forbidden))
+                .oauth2ResourceServer(server -> server.authenticationEntryPoint(login).accessDeniedHandler(forbidden)
+                        .jwt(jwt -> jwt.decoder(decoder)
                         .jwtAuthenticationConverter(token -> bind(token, directory, sql))))
                 .build();
     }
