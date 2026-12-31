@@ -104,7 +104,7 @@ class StorageConfiguration {
         var compatible = sql.queryForObject("""
                 select current_schema = 'hapi' and current_user = 'gh_runtime'
                 and current_setting('server_version_num')::int / 10000 = 17
-                and (select array_agg(version::text order by version) = array['1','2','3'] and bool_and(success)
+                and (select array_agg(version::text order by version) = array['1','2','3','4'] and bool_and(success)
                      from platform.flyway_schema_history)
                 and (select bool_and(success) and count(*) = 729 and max(version) = '8.2.0.20250408.1'
                      from hapi."HFJ_MIGRATION")

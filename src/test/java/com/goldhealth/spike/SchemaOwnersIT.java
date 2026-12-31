@@ -242,7 +242,7 @@ class SchemaOwnersIT {
         while (failure.getCause() != null) failure = failure.getCause();
         assertEquals("22012", assertInstanceOf(SQLException.class, failure).getSQLState());
         assertNull(admin.queryForObject("select to_regclass('platform.interrupted')::text", String.class));
-        assertEquals(3, admin.queryForObject("select count(*) from platform.flyway_schema_history where success and type='SQL'", Integer.class));
+        assertEquals(4, admin.queryForObject("select count(*) from platform.flyway_schema_history where success and type='SQL'", Integer.class));
         admin.update("delete from platform.gh_audit_event");
         maintenance.execute("create database bf10_restore template bf10_snapshot");
         assertEquals(0, DatabaseMigration.migrate(copy(hapi,"bf10_restore"), copy(platform,"bf10_restore"),

@@ -4,7 +4,10 @@ set -eu
 cd "$(dirname "$0")/../.."
 umask 077
 test_class=PostgresIT
-if [ "${1:-}" = "--keycloak" ]; then
+if [ "${1:-}" = "--patient-audit" ]; then
+  test_class=PatientAuditIT
+  shift
+elif [ "${1:-}" = "--keycloak" ]; then
   test_class=KeycloakIT
   shift
   : "${GH_KEYCLOAK_TEST_DIR:?Set the private Keycloak fixture directory}"
