@@ -108,6 +108,9 @@ class SchemaOwnersIT {
                 "on t.partition_id=p.part_id and t.tenant_id=p.part_name", Integer.class));
         assertEquals(2, new JdbcTemplate(runtime).queryForObject("select count(*) from platform.tenant_registry", Integer.class));
         denied(runtime, "delete from platform.tenant_registry");
+        denied(runtime, "delete from platform.tenant_membership");
+        denied(runtime, "update platform.tenant_membership set active=true");
+        denied(runtime, "insert into platform.tenant_membership default values");
         denied(runtime, "delete from platform.flyway_schema_history");
         denied(runtime, "delete from hapi.\"HFJ_MIGRATION\"");
         denied(runtime, "create table hapi.forbidden(id int)");
@@ -239,7 +242,7 @@ class SchemaOwnersIT {
         while (failure.getCause() != null) failure = failure.getCause();
         assertEquals("22012", assertInstanceOf(SQLException.class, failure).getSQLState());
         assertNull(admin.queryForObject("select to_regclass('platform.interrupted')::text", String.class));
-        assertEquals(2, admin.queryForObject("select count(*) from platform.flyway_schema_history where success and type='SQL'", Integer.class));
+        assertEquals(3, admin.queryForObject("select count(*) from platform.flyway_schema_history where success and type='SQL'", Integer.class));
         admin.update("delete from platform.gh_audit_event");
         maintenance.execute("create database bf10_restore template bf10_snapshot");
         assertEquals(0, DatabaseMigration.migrate(copy(hapi,"bf10_restore"), copy(platform,"bf10_restore"),

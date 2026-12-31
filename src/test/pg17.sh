@@ -4,7 +4,16 @@ set -eu
 cd "$(dirname "$0")/../.."
 umask 077
 test_class=PostgresIT
-if [ "${1:-}" = "--durable-search" ]; then
+if [ "${1:-}" = "--keycloak" ]; then
+  test_class=KeycloakIT
+  shift
+  : "${GH_KEYCLOAK_TEST_DIR:?Set the private Keycloak fixture directory}"
+  python3 src/test/keycloak.py "$GH_KEYCLOAK_TEST_DIR" refresh
+  set -- "-Djavax.net.ssl.trustStore=$GH_KEYCLOAK_TEST_DIR/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit "$@"
+elif [ "${1:-}" = "--tenant-security" ]; then
+  test_class=TenantSecurityIT
+  shift
+elif [ "${1:-}" = "--durable-search" ]; then
   test_class=DurableSearchIT
   shift
 elif [ "${1:-}" = "--schema-owners" ]; then
