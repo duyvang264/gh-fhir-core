@@ -3,6 +3,11 @@ package com.goldhealth.security;
 import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import com.goldhealth.patient.PatientErrors;
 import com.goldhealth.patient.PatientProblem;
+import com.goldhealth.platform.audit.PatientAccessAudit;
+import com.goldhealth.platform.audit.PatientWriteAudit.Api;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import java.util.List;
 import java.net.URI;
 import java.util.Collection;
 import java.util.HashSet;
@@ -62,14 +67,26 @@ public class TenantSecurity {
 
     @Bean
     SecurityFilterChain protectedRoutes(HttpSecurity http, MembershipDirectory directory, JdbcTemplate sql,
-            JwtDecoder decoder, PatientErrors errors) throws Exception {
+            JwtDecoder decoder, PatientErrors errors, PatientAccessAudit audit,
+            @Value("${goldhealth.frontend-origin:}") String origin) throws Exception {
+        var cors = new UrlBasedCorsConfigurationSource();
+        if (!origin.isBlank()) {
+            var config = new CorsConfiguration();
+            config.setAllowedOrigins(List.of(origin));
+            config.setAllowedMethods(List.of("GET", "PUT", "POST", "DELETE", "OPTIONS"));
+            config.setAllowedHeaders(List.of("Authorization", "Content-Type", "If-Match", "If-None-Match",
+                    "If-Modified-Since", "Prefer", "X-Request-Id"));
+            config.setExposedHeaders(List.of("ETag", "Location", "Last-Modified", "X-Request-Id"));
+            cors.registerCorsConfiguration("/api/v1/**", config);
+            cors.registerCorsConfiguration("/fhir/**", config);
+        }
         org.springframework.security.web.AuthenticationEntryPoint login = (request, response, failure) -> {
             response.setHeader("WWW-Authenticate", "Bearer");
-            errors.write(request, response, new PatientProblem(PatientProblem.Kind.LOGIN, null));
+            reject(request, response, audit, errors, PatientProblem.Kind.LOGIN);
         };
         org.springframework.security.web.access.AccessDeniedHandler forbidden = (request, response, failure) ->
-                errors.write(request, response, new PatientProblem(PatientProblem.Kind.FORBIDDEN, null));
-        return http.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                reject(request, response, audit, errors, PatientProblem.Kind.FORBIDDEN);
+        return http.cors(c -> c.configurationSource(cors)).sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(rules -> rules.requestMatchers("/api/v1/**", "/fhir/**")
                         .access((authentication, request) -> new AuthorizationDecision(
@@ -81,6 +98,17 @@ public class TenantSecurity {
                         .jwt(jwt -> jwt.decoder(decoder)
                         .jwtAuthenticationConverter(token -> bind(token, directory, sql))))
                 .build();
+    }
+
+    private void reject(jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response,
+            PatientAccessAudit audit, PatientErrors errors, PatientProblem.Kind kind) throws java.io.IOException {
+        try {
+            audit.denied(request.getRequestURI().startsWith("/fhir/") ? Api.FHIR : Api.REST,
+                    PatientErrors.requestId(request), PatientAccessAudit.Denial.valueOf(kind.name()));
+        } catch (DataAccessException unavailable) {
+            kind = PatientProblem.Kind.INTERNAL;
+        }
+        errors.write(request, response, new PatientProblem(kind, null));
     }
 
     static JwtAuthenticationToken bind(Jwt token, MembershipDirectory directory, JdbcTemplate sql) {

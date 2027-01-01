@@ -94,7 +94,7 @@ def decode(token):
     payload = token.split('.')[1]
     return json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
 
-def login():
+def login(username='editor'):
     callback = Callback()
     browser = http.build_opener(http.HTTPSHandler(context=context), http.HTTPCookieProcessor(), callback)
     verifier = secrets.token_urlsafe(48)
@@ -105,7 +105,7 @@ def login():
     page = Login()
     page.feed(browser.open(oidc + '/auth?' + query, timeout=15).read().decode())
     assert page.action.startswith(issuer + '/login-actions/')
-    browser.open(page.action, url.urlencode(dict(username='editor', password=(work / 'editor.secret').read_text())).encode(), timeout=15)
+    browser.open(page.action, url.urlencode(dict(username=username, password=(work / (username + '.secret')).read_text())).encode(), timeout=15)
     assert callback.params['state'] == [state]
     result = call(oidc + '/token', dict(grant_type='authorization_code', client_id='gh-app',
                   code=callback.params['code'][0], code_verifier=verifier, redirect_uri=redirect))
@@ -135,7 +135,7 @@ def run():
         profile['attributes'].append(dict(name='tenant_id', permissions={'view': ['admin'], 'edit': ['admin']}))
         call(path + '/users/profile', profile, token, 'PUT')
     api = clients['gh-fhir-core']['id']
-    api_roles = call(path + '/clients/' + api + '/roles', bearer=token)
+    api_roles = [role for role in call(path + '/clients/' + api + '/roles', bearer=token) if role['name'] in roles]
     for name in ['gh-app', *services]:
         entry = clients[name]
         if entry.get('fullScopeAllowed'):
@@ -144,6 +144,10 @@ def run():
             call(endpoint, entry, token, 'PUT')
             call(endpoint + '/scope-mappings/clients/' + api, api_roles, token)
     user = call(path + '/users?username=editor&exact=true', bearer=token)[0]
+    assignments = path + '/users/' + user['id'] + '/role-mappings/clients/' + api
+    extras = [role for role in call(assignments, bearer=token) if role['name'] not in roles]
+    if extras:
+        call(assignments, extras, token, 'DELETE')
     def tenant(value):
         user['attributes'] = {'tenant_id': [value]}
         call(path + '/users/' + user['id'], user, token, 'PUT')

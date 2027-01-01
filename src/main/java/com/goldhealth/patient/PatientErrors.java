@@ -25,10 +25,18 @@ public final class PatientErrors {
         this.json = json;
     }
 
-    public void write(HttpServletRequest request, HttpServletResponse response, PatientProblem error) throws IOException {
-        var protocol = request.getRequestURI().startsWith(request.getContextPath() + "/fhir/") ? FHIR : REST;
+    public static String requestId(HttpServletRequest request) {
+        var existing = request.getAttribute(HEADER);
+        if (existing instanceof String value) return value;
         var id = request.getHeader(HEADER);
         if (id == null || !id.matches("[A-Za-z0-9_-]{1,64}")) id = UUID.randomUUID().toString();
+        request.setAttribute(HEADER, id);
+        return id;
+    }
+
+    public void write(HttpServletRequest request, HttpServletResponse response, PatientProblem error) throws IOException {
+        var protocol = request.getRequestURI().startsWith(request.getContextPath() + "/fhir/") ? FHIR : REST;
+        var id = requestId(request);
         response.setHeader(HEADER, id);
         response.setStatus(error.status(protocol));
         response.setCharacterEncoding("UTF-8");
@@ -43,7 +51,7 @@ public final class PatientErrors {
         String type = switch (kind) {
             case LOGIN -> "unauthorized";
             case FORBIDDEN -> "forbidden";
-            case NOT_FOUND -> "not-found";
+            case NOT_FOUND, DELETED -> "not-found";
             case CONFLICT -> "conflict";
             case INTERNAL -> "internal";
             default -> kind.code == null ? "validation" : "business-rule";
@@ -61,6 +69,10 @@ public final class PatientErrors {
 
     public List<Map<String, String>> warnings(PatientValidation.Checked result) {
         return result.warnings().stream().map(issue -> detail(issue, null, "FHIR")).toList();
+    }
+
+    public OperationOutcome outcome(PatientProblem error) {
+        return outcome(error.issues(), error.kind().code);
     }
 
     public OperationOutcome outcome(PatientValidation.Checked result) {

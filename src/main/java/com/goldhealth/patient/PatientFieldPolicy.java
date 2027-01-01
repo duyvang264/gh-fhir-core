@@ -194,7 +194,7 @@ public final class PatientFieldPolicy {
                 .noneMatch(c -> "R".equals(c.getCode()) || "V".equals(c.getCode()));
     }
 
-    private void requireVisible(Patient patient) {
+    void requireVisible(Patient patient) {
         if (!visible(patient)) {
             throw new AccessDeniedException("Clearance required");
         }

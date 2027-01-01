@@ -127,7 +127,17 @@ public final class PatientQueries {
                         if (historyId != null) throw new AccessDeniedException("Clearance required");
                         continue;
                     }
-                    if (visible >= start && rows.size() < count) rows.add(fields.project(patient, issuer));
+                    if (visible >= start && rows.size() < count) {
+                        var projected = fields.project(patient, issuer);
+                        if (historyId != null) {
+                            var method = ca.uhn.fhir.model.api.ResourceMetadataKeyEnum.ENTRY_TRANSACTION_METHOD;
+                            var deleted = ca.uhn.fhir.model.api.ResourceMetadataKeyEnum.DELETED_AT.get(patient);
+                            var operation = method.get(patient);
+                            if (deleted != null) operation = ca.uhn.fhir.model.valueset.BundleEntryTransactionMethodEnum.DELETE;
+                            if (operation != null) method.put(projected, operation);
+                        }
+                        rows.add(projected);
+                    }
                     visible++;
                 }
                 from = end;

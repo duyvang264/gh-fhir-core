@@ -270,3 +270,95 @@ sh src/test/pg17.sh --keycloak -o
 **2026-12-31 · In progress.** [PatientWriteAudit](src/main/java/com/goldhealth/platform/audit/PatientWriteAudit.java) uses HAPI precommit callbacks and the existing runtime datasource. [PatientAuditIT](src/test/java/com/goldhealth/spike/PatientAuditIT.java) explicitly registers the interceptor in the isolated storage context. With PostgreSQL 17.12 binaries in PG17_BIN, `sh src/test/pg17.sh --patient-audit -o` passed 1/1. Create and update each produced one event. The test observed the third event inside the transaction before injecting a late failure. The Patient and event rolled back. Revoking runtime INSERT returned SQLSTATE 42501 and blocked the write.
 
 **2026-12-31 · BF-22 storage checks completed.** The serving profile patient-api registers the write interceptor once. [PatientAccessAudit](src/main/java/com/goldhealth/platform/audit/PatientAccessAudit.java) records authorized page IDs, counts and independent denials. Platform V4 stores permissions used. PatientAuditIT verified an empty search, a populated page, independent denial across rollback, scoped audit access, deactivation and deletion. HAPI supplies the tombstone version on delete. The audit records versions 3 and 4 for that test. Runtime INSERT denial also blocks read audit. BF-30 verifies actual HTTP delivery and failure handling.
+
+### Frontend Handoff Status
+
+**2027-01-01 · FE-04 local integration available.** The [HTTPS integration test](src/test/live-http.py) uses real Keycloak access tokens against the Spring MVC controller and HAPI's generated Patient provider with the same PostgreSQL DAO. The [local harness](src/test/java/com/goldhealth/spike/PatientLiveIT.java) provisions a fresh database for each run. The harness starts the storage and patient-api profiles in servlet mode. The frontend's default entry still supplies a null session. FE-04 needs its OIDC session binding for the browser flow.
+
+| Setting | Local development |
+| --- | --- |
+| Backend | `https://127.0.0.1:8444` |
+| Keycloak issuer | `https://127.0.0.1:8443/realms/goldhealth` |
+| OIDC | Public client `gh-app`, audience `gh-fhir-core`, authorization code with PKCE S256, state and nonce, scope `openid`, access lifetime 300 seconds |
+| Browser origin and redirect | `http://127.0.0.1:5173` and `http://127.0.0.1:5173/oidc/callback` |
+| CORS | Exact origin above. GET, POST, PUT, DELETE, OPTIONS. Bearer Authorization, Content-Type, Prefer, If-Match, If-None-Match, If-Modified-Since and X-Request-Id. Exposes ETag, Location, Last-Modified and X-Request-Id. |
+| Frontend | `VITE_API_BASE_URL=/api/v1` and same-origin `/fhir/Patient` via the proxy. Use the authenticated tenant's MRN system for the App issuer. |
+| Synthetic MRN systems | ALPHA `https://example.org/id/mrn/issuer-a`, BETA `https://example.org/id/mrn/issuer-b` |
+
+**Run from gh-fhir-core.** Use Java 21, Maven, Python 3, openssl and PostgreSQL 17 with createdb available on PATH. For the proxy install the existing gh-app lockfile dependencies in the sibling checkout. Download and unpack Keycloak 26.8.4 once in target/kcdev, then start it in terminal one.
+
+```sh
+mkdir -p target/kcdev
+cd target/kcdev
+url=https://repo.maven.apache.org/maven2/org/keycloak/keycloak-quarkus-dist/26.8.4/keycloak-quarkus-dist-26.8.4.tar.gz
+curl -fsSL "$url" -o kc.tar.gz
+test "$(shasum -a 1 kc.tar.gz | cut -d ' ' -f1)" = "$(curl -fsSL "$url.sha1")" && tar -xzf kc.tar.gz
+cd ../..
+sh src/test/keycloak-dev.sh
+```
+
+In terminal two, provision a new realm once. For repeat runs skip provision. The local certificate expires after three days. For a new certificate, use a fresh private fixture directory and provision again. The browser needs to trust the local Keycloak certificate for interactive login. The test and proxy use the supplied certificate directly.
+
+```sh
+export GH_KEYCLOAK_TEST_DIR="$PWD/target/kcdev"
+export PG17_BIN="$PWD/target/native17/bin"  # Set to your PostgreSQL 17 bin directory
+python3 -B src/test/keycloak.py "$GH_KEYCLOAK_TEST_DIR" provision
+mvn package
+sh src/test/pg17.sh --serve -o
+```
+
+The runner starts PostgreSQL, installs HAPI and Flyway schemas, creates tenant memberships and starts the HTTPS backend. It stays active until interrupted. Stop with Ctrl+C to end the disposable database. For automated verification, use `--live` instead of `--serve` on a separate run. This exercises negative cases, including temporary membership and audit grant revocation. Use a dedicated development realm only.
+
+In terminal three, configure the frontend's same-origin proxy. The proxy verifies the backend certificate. The frontend client requires a relative API path.
+
+```sh
+VITE_API_BASE_URL=/api/v1 VITE_MRN_SYSTEM=https://example.org/id/mrn/issuer-a node src/test/gh-app-live.mjs
+```
+
+The BETA system ends in `issuer-b`. The browser session should resolve the MRN system on tenant switch. Map verified access-token `sub` to principal, `tenant_id` to tenantId and `resource_access.gh-fhir-core.roles` to permissions. Use the access token for the bearer header. Keep it in memory and replace the session and cached results on tenant switch. The backend checks current membership on every request.
+
+**Accounts.** Local passwords are generated under `target/kcdev/<username>.secret`. The ALPHA and BETA admins have all Sprint 1 Patient grants. `alpha-editor` has read, search and update. `alpha-auditor` has read-audit only. Service clients `reader-alpha` and `reader-beta` have read only. The local script writes short-lived tokens to the ignored fixture directory for API tests. To refresh them run `python3 -B src/test/live-accounts.py target/kcdev`. Keep these files private.
+
+**API examples.** The following commands use the Vite proxy and the synthetic ALPHA token. Run from the backend root. The request ID is echoed. Use the returned ID and ETag in the subsequent calls.
+
+```sh
+base=http://127.0.0.1:5173
+auth="Authorization: Bearer $(cat target/kcdev/alpha-admin.jwt)"
+created=$(curl -fsS -H "$auth" -H 'Content-Type: application/json' -H 'X-Request-Id: fe04-create' \
+  -d '{"names":[{"family":"Synthetic","given":["Alpha"]}],"birthDate":"1990-01"}' "$base/api/v1/patients")
+id=$(printf "%s" "$created" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -sS -H "$auth" "$base/api/v1/patients?page=0&size=20&sort=family,asc&sort=given,asc"
+curl -sS -H "$auth" "$base/fhir/Patient/$id"
+curl -isS -X PUT -H "$auth" -H 'Content-Type: application/json' -H 'If-Match: W/"1"' \
+  -d '{"names":[{"family":"Corrected"}]}' "$base/api/v1/patients/$id"
+```
+
+A successful create returns 201 with Location and ETag `W/"1"`. Example response excerpt with a synthetic ID and a freshly allocated number.
+
+```json
+{"id":"9f0e8d7c-0000-4000-8000-000000000001","version":1,"active":true,"names":[{"family":"Synthetic","given":["Alpha"]}],"birthDate":"1990-01","identifiers":[{"system":"https://example.org/id/mrn/issuer-a","typeCode":"MR","value":"MRN-00000001"}]}
+```
+
+A single matching record yields a page shaped as follows.
+
+```json
+{"content":[{"id":"9f0e8d7c-0000-4000-8000-000000000001","version":1,"active":true,"displayName":"Synthetic, Alpha","primaryIdentifier":"MRN-00000001"}],"page":{"number":0,"size":20,"totalElements":1,"totalPages":1}}
+```
+
+| Endpoint | Contract |
+| --- | --- |
+| GET, POST `/api/v1/patients` | Paged summaries or create. Use ordinary fields on create and omit the reserved MRN. |
+| GET, PUT, DELETE `/api/v1/patients/{id}` | Detail, replacement of writable fields or soft delete. PUT accepts version or If-Match. DELETE requires If-Match. |
+| POST `/api/v1/patients/{id}/activate` or `/deactivate` | If-Match required. Optional JSON reason. |
+| GET `/api/v1/patients/{id}/audit` | Scoped event list with timestamp, actorId and action for audit readers. |
+| GET `/fhir/metadata` | R4 CapabilityStatement for Patient. |
+| GET, POST `/fhir/Patient` and POST `/fhir/Patient/_search` | FHIR search, create or form-encoded search. |
+| GET, PUT, DELETE `/fhir/Patient/{id}` | Same logical UUID. FHIR PUT requires complete Patient with unchanged MRN, active and If-Match. |
+| GET `/fhir/Patient/{id}/_history` or `/_history/{version}` | Instance history or vread with read and read-history. |
+| POST `/fhir/Patient/$validate` or `/fhir/Patient/{id}/$validate` | Validation without allocation or persistence. |
+
+REST returns Problem Details and FHIR returns OperationOutcome. Stale writes return REST 409 with GH-PAT-004 or FHIR 412. Tenant misses return 404. Soft-deleted reads return REST 404 or FHIR 410. Both q and identifier searches require patient:read-sensitive. Use family or given for restricted editors.
+
+**Frontend contract verification.** With the proxy and --serve running, run `node src/test/gh-app-contract.mjs` using Node with TypeScript stripping support. It imports the sibling gh-app Zod schemas directly. It creates one synthetic record, verifies list, detail, matching FHIR ID and the conflict code, then soft-deletes the record. Passed on Node 25.2.1. The browser login and Playwright flow are FE-04 work.
+
+**Evidence.** `GH_VERIFY_PROXY=1 sh src/test/pg17.sh --live -o` with the proxy active passed on PostgreSQL 17.12 and Keycloak 26.8.4. Tested bidirectional writes, scoped reads, CORS, conditional GET, role changes, historical projection, page replay, validation, deletion and audit. Invalid credentials and unauthorized requests failed before disclosure. An unavailable audit sink suppressed reads and rolled back writes. BF-30 remains in progress for the remaining contract cases, including complete metadata comparison, FHIR search modifiers and response preferences. FE-04 can start API integration and wire the browser session. Maven package passed 26/26. TenantSecurityIT, PatientAuditIT, KeycloakIT, SchemaOwnersIT and PatientLiveIT each passed 1/1.

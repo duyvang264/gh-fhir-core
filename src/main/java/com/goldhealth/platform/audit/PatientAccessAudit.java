@@ -40,6 +40,18 @@ public final class PatientAccessAudit {
         insert(api, requestId, actor, action.name().toLowerCase(java.util.Locale.ROOT), resourceId, ids, grants, null);
     }
 
+    public void validated(Api api, String requestId, com.goldhealth.patient.PatientAuthorization.Action action) {
+        var actor = TenantAccess.current();
+        var permission = switch (action) {
+            case CREATE -> "patient:create";
+            case UPDATE -> "patient:update";
+            case DELETE -> "patient:delete";
+            default -> throw new AccessDeniedException("Invalid validation action");
+        };
+        actor.require(permission);
+        insert(api, requestId, actor, "validate", null, List.of(), List.of(permission), null);
+    }
+
     public void denied(Api api, String requestId, Denial reason) {
         TenantAccess actor;
         try {

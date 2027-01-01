@@ -150,7 +150,7 @@ class TenantSecurityIT extends SecurityRequests {
                             invalidCode.getBytes(java.nio.charset.StandardCharsets.UTF_8), issuer)).code());
                     assertEquals(before, sql.queryForObject("select count(*) from hapi.hfj_res_ver", Integer.class));
                     assertEquals(0, sql.queryForObject("select count(*) from platform.mrn_counter", Integer.class));
-                    assertEquals(0, sql.queryForObject("select count(*) from platform.gh_audit_event", Integer.class));
+                    assertEquals(0, sql.queryForObject("select count(*) from platform.gh_audit_event where denial_reason is null", Integer.class));
                     assertEquals(1, dao.history(id.get(), null, null, null, access.request()).size());
                     for (var scope : List.of(RequestPartitionId.allPartitions(), RequestPartitionId.defaultPartition(),
                             RequestPartitionId.fromPartitionIdAndName(102, "BETA"))) {
@@ -204,7 +204,7 @@ class TenantSecurityIT extends SecurityRequests {
             verifyQueries(app.getBean(PatientQueries.class), dao, directory, issuer, id.get());
             assertEquals(4, sql.queryForObject("select count(*) from hapi.hfj_res_ver", Integer.class));
             assertEquals(0, sql.queryForObject("select count(*) from platform.mrn_counter", Integer.class));
-            assertEquals(0, sql.queryForObject("select count(*) from platform.gh_audit_event", Integer.class));
+            assertEquals(0, sql.queryForObject("select count(*) from platform.gh_audit_event where denial_reason is null", Integer.class));
             assertThrows(ForbiddenOperationException.class, () -> dao.search(SearchParameterMap.newSynchronous(),
                     SpikeTenant.ALPHA.request()).size());
         }

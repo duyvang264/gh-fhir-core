@@ -35,7 +35,11 @@ public final class PatientProblem extends RuntimeException {
         LOGIN(401, 401, IssueType.LOGIN, "Authentication required"),
         FORBIDDEN(403, 403, IssueType.FORBIDDEN, "Access denied"),
         NOT_FOUND(404, 404, IssueType.NOTFOUND, "Patient not found"),
-        CONFLICT(409, 412, IssueType.CONFLICT, "Version conflict"),
+        DELETED(404, 410, IssueType.DELETED, "Patient deleted"),
+        ID(400, 400, IssueType.INVALID, "GH-PAT-003", "Patient ID mismatch"),
+        VERSION(400, 400, IssueType.INVALID, "GH-PAT-004", "Version required or inconsistent"),
+        CONFLICT(409, 412, IssueType.CONFLICT, "GH-PAT-004", "Version conflict"),
+        MEDIA(415, 415, IssueType.NOTSUPPORTED, "Unsupported media type"),
         INTERNAL(500, 500, IssueType.EXCEPTION, "Request could not be completed");
 
         final int rest;

@@ -4,7 +4,17 @@ set -eu
 cd "$(dirname "$0")/../.."
 umask 077
 test_class=PostgresIT
-if [ "${1:-}" = "--patient-audit" ]; then
+if [ "${1:-}" = "--live" ] || [ "${1:-}" = "--serve" ]; then
+  test_class=PatientLiveIT
+  if [ "$1" = "--serve" ]; then export GH_LIVE_SERVE=1; fi
+  shift
+  : "${GH_KEYCLOAK_TEST_DIR:?Set the private Keycloak fixture directory}"
+  if [ "$test_class" = PatientLiveIT ] && [ "${GH_LIVE_SERVE:-}" != 1 ]; then
+    python3 -B src/test/keycloak.py "$GH_KEYCLOAK_TEST_DIR" refresh
+  fi
+  python3 -B src/test/live-accounts.py "$GH_KEYCLOAK_TEST_DIR" setup
+  set -- "-Djavax.net.ssl.trustStore=$GH_KEYCLOAK_TEST_DIR/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit "$@"
+elif [ "${1:-}" = "--patient-audit" ]; then
   test_class=PatientAuditIT
   shift
 elif [ "${1:-}" = "--keycloak" ]; then
