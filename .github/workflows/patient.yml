@@ -32,15 +32,25 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: gh-app/.nvmrc
-      - name: Install test tools
+      - name: Install PostgreSQL 17 from PGDG
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-17
+          if [[ ! -x /usr/lib/postgresql/17/bin/postgres ]]; then
+            key=/usr/share/keyrings/pgdg.asc
+            sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$key"
+            echo "deb [signed-by=$key] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+            sudo apt-get update -o Acquire::Retries=3
+            sudo apt-get install -y --no-install-recommends postgresql-17
+          fi
+          /usr/lib/postgresql/17/bin/postgres --version
+      - name: Install frontend dependencies
+        run: |
           npm install --global npm@11.21.3
           cd ../gh-app
           npm ci
-          npx playwright install --with-deps --only-shell chromium
           cp .env.example .env.local
+      - name: Install Chromium
+        working-directory: gh-app
+        run: npx playwright install --with-deps --only-shell chromium
       - name: Verify isolated storage, HTTP and browser flows
         env:
           PG17_BIN: /usr/lib/postgresql/17/bin
