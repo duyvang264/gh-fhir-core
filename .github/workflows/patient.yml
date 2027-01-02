@@ -51,9 +51,7 @@ jobs:
       - name: Install Chromium
         working-directory: gh-app
         run: npx playwright install --with-deps --only-shell chromium
-      - name: Verify isolated storage, HTTP and browser flows
-        env:
-          PG17_BIN: /usr/lib/postgresql/17/bin
+      - name: Verify Keycloak distribution
         run: |
           umask 077
           export GH_KEYCLOAK_TEST_DIR="$PWD/target/kcdev"
@@ -62,4 +60,10 @@ jobs:
           curl -fsSL https://repo.maven.apache.org/maven2/org/keycloak/keycloak-quarkus-dist/26.8.4/keycloak-quarkus-dist-26.8.4.tar.gz -o "$TMPDIR/kc.tar.gz"
           echo "2668ac3b86df262d3ee1356ab90610606d2648ef7f0cce7b718d62be52e9f9cd  $TMPDIR/kc.tar.gz" | sha256sum -c -
           tar -xzf "$TMPDIR/kc.tar.gz" -C "$GH_KEYCLOAK_TEST_DIR"
+      - name: Verify isolated storage, HTTP and browser flows
+        env:
+          PG17_BIN: /usr/lib/postgresql/17/bin
+        run: |
+          export GH_KEYCLOAK_TEST_DIR="$PWD/target/kcdev"
+          export TMPDIR="$(mktemp -d)"
           bash src/test/sprint-01-ci.sh
