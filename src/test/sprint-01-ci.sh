@@ -33,8 +33,7 @@ errors = re.findall(r'^(?:[\w.]+\.)?([A-Za-z]+(?:Error|Exception)):', log, re.M)
 if errors:
     print(f'::error::Exception type {errors[-1]}')
 if locations:
-    name, line = locations[-1]
-    print(f'::error::Fixture failure in {name}.py line {line}')
+    print('::error::Fixture locations ' + ' > '.join(f'{name}.py:{line}' for name, line in locations[-4:]))
 if statuses:
     print(f'::error::HTTP status {statuses[-1]}')
 PY

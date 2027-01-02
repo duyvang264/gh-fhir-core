@@ -56,7 +56,7 @@ def client(name, tenant=None):
 def credentials():
     return call(base + '/realms/master/protocol/openid-connect/token',
                 dict(grant_type='password', client_id='admin-cli', username='local-admin',
-                     password=(work / 'admin.secret').read_text()))['access_token']
+                     password=(work / 'admin.secret').read_text().rstrip('\r\n')))['access_token']
 
 def provision(token):
     password = secrets.token_urlsafe(32)
