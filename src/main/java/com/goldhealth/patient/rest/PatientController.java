@@ -71,6 +71,8 @@ public final class PatientController {
     @GetMapping("/{id}")
     ObjectNode read(@PathVariable String id, HttpServletRequest req, HttpServletResponse res) {
         var request = http.request(req, res, null);
+        auth.authorize(READ);
+        requireId(id);
         var patient = app.read(id, request);
         var tag = etag(patient);
         res.setHeader("ETag", tag);
@@ -85,6 +87,7 @@ public final class PatientController {
     ObjectNode update(@PathVariable String id, HttpServletRequest req, HttpServletResponse res) throws IOException {
         var request = http.request(req, res, null);
         var input = input(req, UPDATE);
+        requireId(id);
         if (input.id() != null && !input.id().equals(id)) throw new PatientProblem(ID, "Patient.id");
         var version = http.version(req.getHeader("If-Match"), input.version());
         return result(app.update(id, version, input.patient(), input.present(), null, request), res);
@@ -94,6 +97,7 @@ public final class PatientController {
     ObjectNode lifecycle(@PathVariable String id, @PathVariable String action,
             HttpServletRequest req, HttpServletResponse res) throws IOException {
         TenantAccess.current().require("patient:deactivate");
+        requireId(id);
         var request = http.request(req, res, reason(req));
         return result(app.lifecycle(id, http.version(req.getHeader("If-Match"), null), action.equals("activate"), request), res);
     }
@@ -101,6 +105,7 @@ public final class PatientController {
     @DeleteMapping("/{id}")
     void delete(@PathVariable String id, HttpServletRequest req, HttpServletResponse res) throws IOException {
         auth.authorize(DELETE);
+        requireId(id);
         var request = http.request(req, res, reason(req));
         app.delete(id, http.version(req.getHeader("If-Match"), null), request);
         res.setStatus(204);
@@ -134,11 +139,17 @@ public final class PatientController {
     @GetMapping("/{id}/audit")
     List<PatientAccessAudit.Entry> audit(@PathVariable String id, HttpServletRequest req, HttpServletResponse res) {
         auth.authorize(AUDIT);
+        requireId(id);
         var request = http.request(req, res, null);
         var events = audit.timeline(id);
         if (events.isEmpty()) throw new PatientProblem(NOT_FOUND, null);
         audit.allowed(REST, request.requestId(), PatientAccessAudit.Action.AUDIT, id, List.of(id));
         return events;
+    }
+
+    private void requireId(String id) {
+        if (!id.matches("[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"))
+            throw new PatientProblem(INVALID, "Patient.id");
     }
 
     private String etag(org.hl7.fhir.r4.model.Patient patient) {

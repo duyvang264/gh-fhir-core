@@ -1,11 +1,12 @@
 """Local HTTPS integration checks using PKCE tokens from the isolated development realm."""
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 import keycloak as kc
 
-base = 'https://127.0.0.1:8444'
+base = 'https://127.0.0.1:' + os.getenv('GH_LIVE_PORT', '8444')
 rest = '/api/v1/patients'
 fhir = '/fhir/Patient'
 
@@ -26,7 +27,8 @@ def call(path, status, method='GET', data=None, token='alpha-admin', **headers):
         body = json.loads(raw) if raw else None
         if response.status != status:
             print('Unexpected status', method, path.split('?')[0].split('/')[1:3], response.status, 'expected', status,
-                  'issue', (body or {}).get('issue', [{}])[0].get('code') if isinstance(body, dict) else None)
+                  'line', sys._getframe(1).f_lineno,
+                  file=sys.stderr)
             raise AssertionError('HTTP contract ' + str(response.status))
         if status >= 400:
             assert response.headers.get('X-Request-Id')
@@ -37,6 +39,165 @@ def call(path, status, method='GET', data=None, token='alpha-admin', **headers):
                 assert body['status'] == status and body['errors']
                 assert response.headers.get_content_type() == 'application/problem+json'
         return body, response.headers
+
+def capability():
+    cs, _ = call('/fhir/metadata', 200)
+    assert cs['fhirVersion'] == '4.0.1' and set(cs['format']) == {'application/fhir+json', 'json'}
+    server, = cs['rest']
+    assert server['mode'] == 'server' and not server.get('interaction') and not server.get('operation')
+    assert any(c['code'] == 'OAuth' and c['system'].endswith('/restful-security-service')
+               for service in server['security']['service'] for c in service['coding'])
+    p, = server['resource']
+    assert p['type'] == 'Patient' and p['versioning'] == 'versioned-update' and p['readHistory']
+    assert not any(p[k] for k in ('updateCreate','conditionalCreate','conditionalUpdate'))
+    assert p['conditionalDelete'] == 'not-supported'
+    assert set(p['referencePolicy']) == {'literal','local','enforced'}
+    assert not p.get('searchInclude') and not p.get('searchRevInclude')
+    assert {i['code'] for i in p['interaction']} == {'create','read','vread','update','delete','search-type','history-instance'}
+    assert [op['name'] for op in p['operation']] == ['validate']
+    assert {s['name'] for s in p['searchParam']} == set('''_id _lastUpdated active address address-city
+        address-country address-postalcode address-state address-use birthdate death-date deceased email
+        family gender given identifier language name phone telecom'''.split())
+    call('/fhir/metadata', 401, token=None)
+    print('Verified Patient CapabilityStatement')
+
+def contract():
+    payload = {'resourceType':'Patient','name':[{'family':'ContractProbe'}], 'gender':'female',
+               'birthDate':'1999-03','multipleBirthInteger':2, 'id':'ignored'}
+    for query in ('family:exact=ContractProbe', 'family:contains=tractP', 'gender:not=male',
+                  'birthdate=ge1999', 'birthdate=lt2000', '_summary=count', '_elements=name',
+                  '_sort=-family,given', '_total=accurate'):
+        bundle, _ = call(fhir+'?'+query, 200)
+        if query == '_summary=count':
+            assert bundle['total'] == 1 and not bundle.get('entry')
+    call(fhir+'?unknown=1', 400, Prefer='handling=strict')
+    warning, _ = call(fhir+'?unknown=1', 200, Prefer='handling=lenient')
+    assert {e['search']['mode'] for e in warning['entry']} == {'match','outcome'}
+    for query in ('_include=Patient:link','_revinclude=Patient:link','organization.name=Test','_sort=gender'):
+        call(fhir+'?'+query, 400)
+    call(fhir, 400, 'POST', payload, **{'If-None-Exist':'family=ContractProbe'})
+    call(fhir+'?family=ContractProbe', 404, 'PUT', payload)
+    call(fhir+'?family=ContractProbe', 404, 'DELETE')
+    call(fhir, 415, 'POST', b'<Patient/>', **{'Content-Type':'application/fhir+xml'})
+    call(fhir+'?_format=xml', 415)
+    assert call(fhir+'?family=ContractProbe', 200)[0]['total'] == 0
+    for pref in ('minimal','OperationOutcome','representation'):
+        result, headers = call(fhir, 201, 'POST', payload, Prefer='return='+pref)
+        assert headers['ETag']=='W/"1"' and headers['Last-Modified']
+        id = headers['Location'].split('/Patient/')[1].split('/')[0]
+        assert id != 'ignored' and headers['Location'].endswith('/_history/1')
+        if pref == 'minimal':
+            assert result is None
+        elif pref == 'OperationOutcome':
+            assert result['resourceType'] == 'OperationOutcome'
+        else:
+            assert result['id'] == id
+        path = fhir+'/'+id
+        stored, _ = call(path,200)
+        assert stored['active'] and stored['multipleBirthInteger']==2
+        call(path,304,**{'If-None-Match':'W/"1"'})
+        call(path,400,'PUT',stored)
+        call(path,400,'PUT',dict(stored,id='different'),**{'If-Match':'W/"1"'})
+        call(path,400,'DELETE')
+        call(path,403,'PUT',stored,token='alpha-editor',**{'If-Match':'W/"1"'})
+        call(path,404,'PUT',stored,token='beta-admin',**{'If-Match':'W/"1"'})
+        call(path,404,'DELETE',token='beta-admin',**{'If-Match':'W/"1"'})
+        call(path+'/_history',404,token='beta-admin')
+        call(path+'/_history/1',404,token='beta-admin')
+        call(rest+'/'+id,200,'PUT',{'names':[{'family':'UpdatedProbe'}],'version':1},token='alpha-editor')
+        updated, _ = call(path,200)
+        assert updated['multipleBirthInteger']==2 and updated['identifier']==stored['identifier']
+        assert 'multipleBirthInteger' not in call(path,200,token='alpha-editor')[0]
+        call(path,204,'DELETE',**{'If-Match':'W/"2"'})
+        call(path,410,'DELETE',**{'If-Match':'W/"2"'})
+        call(path,410,'PUT',updated,**{'If-Match':'W/"2"'})
+        call(rest+'/'+id,404,'PUT',{'names':[{'family':'Probe'}],'version':2})
+        call(path+'/_history/1',200)
+    print('Verified preferences, protected round trips and blocked writes')
+
+def validation_and_duplicates():
+    external = {'system':'https://example.invalid/identifier','value':'SyntheticExternal'}
+    draft = {'names':[{'family':'ValidationFixture'}], 'identifiers':[external]}
+    resource = {'resourceType':'Patient','name':draft['names'],'identifier':[external]}
+    for path, body in ((rest, draft),(fhir,resource)):
+        call(path,400,'POST',dict(body,gender='bad',birthDate='2099-01-01'))
+        call(path,422 if path==fhir else 400,'POST',
+             dict(body,modifierExtension=[{'url':'https://example.invalid/mod','valueBoolean':True}]))
+        call(path,403,'POST',dict(body,gender='bad'),token='alpha-editor')
+        reserved = dict(external,system='https://example.org/id/mrn/issuer-a')
+        call(path,422 if path==fhir else 400,'POST',
+             dict(body,identifier=[reserved]) if path==fhir else dict(body,identifiers=[reserved]))
+    for ref, status in [('Patient/1',400),('Organization/1',422)]:
+        detail, _ = call(fhir,status,'POST',dict(resource,managingOrganization={'reference':ref}))
+        if status==422:
+            assert detail['issue'][0]['details']['coding'][0]['code']=='GH-PAT-054'
+    call(rest,422,'POST',dict(draft,identifiers=[dict(external,assigner={'reference':'Organization/1'})]))
+    assert call(rest+'?family=ValidationFixture',200)[0]['page']['totalElements']==0
+    first, _ = call(rest,201,'POST',draft)
+    assert not any(w['code']=='GH-PAT-024' for w in first['warnings'])
+    other, _ = call(rest,201,'POST',draft,token='beta-admin')
+    assert not any(w['code']=='GH-PAT-024' for w in other['warnings'])
+    second, _ = call(rest,201,'POST',draft)
+    assert any(w['code']=='GH-PAT-024' for w in second['warnings'])
+    warning, _ = call(fhir,201,'POST',resource,Prefer='return=OperationOutcome')
+    assert any(c['code']=='GH-PAT-024' for issue in warning['issue']
+               for c in issue.get('details',{}).get('coding',[]))
+    assert call(rest+'?family=ValidationFixture',200,token='beta-admin')[0]['page']['totalElements']==1
+    print('Verified validation order, reference gates and scoped duplicate warnings')
+
+def negative_routes():
+    missing = '00000000-0000-4000-8000-000000000001'
+    match = {'If-Match':'W/"1"'}
+    draft = {'names':[{'family':'Synthetic'}]}
+    resource = {'resourceType':'Patient','id':missing,'active':True,'name':draft['names']}
+    call(rest+'/invalid',400)
+    call(rest+'/invalid',403,token='alpha-auditor')
+    for path,body in ((rest,draft),(fhir,resource)):
+        call(path+'/'+missing,404,'PUT',body,**match)
+        call(path+'/'+missing,404,'DELETE',**match)
+        call(path+'/'+missing,403,'DELETE',token='alpha-editor',**match)
+        call(path+'/'+missing,403,'PUT',body,token='alpha-auditor',**match)
+        call(path,403,'POST',body,token='alpha-editor')
+        call(path,403,token='reader-alpha')
+        call(path,400,'POST',b'{',**{'Content-Type':'application/fhir+json' if path==fhir else 'application/json'})
+    for query in ('size=101','page=-1','sort=unknown','q=X','active=maybe','birthDate=2001-02-29'):
+        call(rest+'?'+query,400)
+    call(fhir+'?identifier:of-type=system%7CMR%7Cnumber',403,token='alpha-editor')
+    call(fhir+'?identifier:not=number',403,token='alpha-editor')
+    call(fhir+'?unknown=1',403,token='alpha-auditor')
+    call(fhir+'?unknown=1',200)
+    for control in ('_summary=count','_elements=name','_count=0','_format=json','_pretty=true',
+                    '_format=application%2Fjson','_format=application%2Ffhir%2Bjson','_count=101',
+                    '_sort=_id','_total=none','_total=estimate','_total=accurate','_summary=true',
+                    '_summary=data','_summary=false','_summary=text'):
+        result, _ = call(fhir+'?family=FhirCreate&'+control,200)
+        if control in ('_summary=count','_count=0'):
+            assert result['total']==1 and not result.get('entry')
+        elif control=='_elements=name':
+            assert 'name' in result['entry'][0]['resource'] and 'identifier' not in result['entry'][0]['resource']
+    admin, _ = call(fhir,201,'POST',dict(resource,active=False,contact=[{'name':{'family':'SyntheticContact'}}],
+            identifier=[{'system':'https://example.invalid/national-id','value':'TestProtected','type':{'coding':[
+                {'system':'http://terminology.hl7.org/CodeSystem/v2-0203','code':'NI'}]}}]))
+    key = '/'+admin['id']
+    for endpoint in (rest,fhir):
+        read, _ = call(endpoint+key,200,token='alpha-editor')
+        assert 'TestProtected' not in json.dumps(read) and 'SyntheticContact' not in json.dumps(read)
+        call(endpoint+key,404,token='reader-beta')
+        call(endpoint+key,200,token='reader-alpha')
+    call(rest+key+'/activate',403,'POST',token='alpha-editor',**match)
+    call(rest+key,403,'PUT',dict(draft,contacts=[]),token='alpha-editor',**match)
+    call(fhir+key,403,'PUT',dict(admin,active=True),token='alpha-editor',**match)
+    call(rest+key,200,'PUT',draft,token='alpha-editor',**match)
+    saved, _ = call(fhir+key,200)
+    assert not saved['active'] and saved['identifier']==admin['identifier'] and saved['contact']==admin['contact']
+    call(fhir+key,200,'PUT',dict(saved,active=True),**{'If-Match':'W/"2"'})
+    call(rest+key+'/activate',200,'POST',**{'If-Match':'W/"3"'})
+    assert call(rest+key,200)[0]['version']==3
+    incomplete = dict(saved,active=True)
+    del incomplete['identifier']
+    call(fhir+key,422,'PUT',incomplete,**{'If-Match':'W/"3"'})
+    call(rest+key,400,'PUT',dict(draft,version=2),**{'If-Match':'W/"3"'})
+    print('Verified negative authorization, malformed requests and search controls')
 
 def run():
     call(rest, 401, token=None)
@@ -49,8 +210,7 @@ def run():
     _, cors = call(rest, 200, 'OPTIONS', token=None, Origin='http://127.0.0.1:5173',
          **{'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'authorization,content-type'})
     assert cors['Access-Control-Allow-Origin'] == 'http://127.0.0.1:5173'
-    metadata, _ = call('/fhir/metadata', 200)
-    assert [r['type'] for r in metadata['rest'][0]['resource']] == ['Patient']
+    capability()
     call('/fhir/Organization', 404)
     call(rest, 400, 'POST', {'names': []})
     call(rest, 403, 'POST', {'names': [{'family': 'Test'}]}, token='alpha-editor')
@@ -142,6 +302,9 @@ def run():
     call(rest + '/' + id + '/audit', 404, token='beta-admin')
     call(rest + '/' + id + '/audit', 403, token='alpha-editor')
     print('Verified lifecycle, deletion and audit')
+    contract()
+    validation_and_duplicates()
+    negative_routes()
 
 if __name__ == '__main__':
     if len(sys.argv) == 2:

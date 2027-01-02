@@ -7,6 +7,14 @@ import org.hl7.fhir.r4.model.OperationOutcome.IssueType;
 
 /** Safe representation of an R4 validation message. Never expose HAPI's raw diagnostics. */
 public record PatientIssue(IssueType type, IssueSeverity severity, String field, String message) {
+    static PatientIssue externalDuplicate() {
+        return new PatientIssue(IssueType.DUPLICATE, IssueSeverity.WARNING, "Patient.identifier",
+                "External identifier already in use");
+    }
+
+    String businessCode() {
+        return type == IssueType.DUPLICATE && severity == IssueSeverity.WARNING ? "GH-PAT-024" : null;
+    }
     private static final Pattern PATH = Pattern.compile("Patient(\\.[a-zA-Z]+(\\[\\d+\\])?)*");
     private static final Pattern RULE = Pattern.compile("(?:pat|cpt|per|att|ref|dom|ele|ext)-[0-9]+");
 

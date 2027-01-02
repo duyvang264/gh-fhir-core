@@ -68,7 +68,8 @@ public final class PatientErrors {
     }
 
     public List<Map<String, String>> warnings(PatientValidation.Checked result) {
-        return result.warnings().stream().map(issue -> detail(issue, null, "FHIR")).toList();
+        return result.warnings().stream().map(issue -> detail(issue, issue.businessCode(),
+                issue.businessCode() == null ? "FHIR" : "GoldHealth")).toList();
     }
 
     public OperationOutcome outcome(PatientProblem error) {
@@ -89,8 +90,9 @@ public final class PatientErrors {
         for (var value : issues) {
             var issue = outcome.addIssue().setSeverity(value.severity()).setCode(value.type());
             issue.getDetails().setText(value.message());
-            if (code != null) issue.getDetails().addCoding()
-                    .setSystem("http://goldhealth.example/fhir/CodeSystem/issue-code").setCode(code);
+            String issueCode = code == null ? value.businessCode() : code;
+            if (issueCode != null) issue.getDetails().addCoding()
+                    .setSystem("http://goldhealth.example/fhir/CodeSystem/issue-code").setCode(issueCode);
             if (value.field() != null) issue.addExpression(value.field());
         }
         return outcome;

@@ -32,19 +32,21 @@ public class PatientApplication {
     private final PatientAuthorization auth;
     private final PatientFieldPolicy fields;
     private final PatientValidation validation;
+    private final PatientQueries queries;
     private final PatientWriteAudit writes;
     private final PatientAccessAudit reads;
     private final MrnAllocator mrn;
     private final String alpha;
     private final String beta;
 
-    public PatientApplication(DaoRegistry registry, PatientAuthorization auth, PatientFieldPolicy fields,
+    public PatientApplication(DaoRegistry registry, PatientAuthorization auth, PatientFieldPolicy fields, PatientQueries queries,
             PatientValidation validation, PatientWriteAudit writes, PatientAccessAudit reads, MrnAllocator mrn,
             @Value("${goldhealth.mrn.alpha}") String alpha, @Value("${goldhealth.mrn.beta}") String beta) {
         this.dao = registry.getResourceDao(Patient.class);
         this.auth = auth;
         this.fields = fields;
         this.validation = validation;
+        this.queries = queries;
         this.writes = writes;
         this.reads = reads;
         this.mrn = mrn;
@@ -107,11 +109,12 @@ public class PatientApplication {
         patient.setId((String) null);
         patient.getMeta().setVersionId(null).setLastUpdated(null);
         fields.checkCreate(patient, issuer());
+        var warnings = queries.warnings(input, issuer(), null);
         if (!patient.hasActive()) patient.setActive(true);
         patient.addIdentifier().setSystem(issuer()).setValue(mrn.allocate(caller.partition())).getType()
                 .addCoding().setSystem("http://terminology.hl7.org/CodeSystem/v2-0203").setCode("MR");
         validation.validateCandidate(patient);
-        return saved(dao.create(patient, writeRequest(request)), input.warnings());
+        return saved(dao.create(patient, writeRequest(request)), warnings);
     }
 
     public PatientValidation.Checked validateRestCreate(Patient mapped) {
@@ -131,7 +134,8 @@ public class PatientApplication {
         var candidate = checked.candidate();
         if (fhir != null && !id.equals(candidate.getIdElement().getIdPart())) throw new PatientProblem(ID, "Patient.id");
         candidate.setId(target(id).withVersion(version));
-        return saved(dao.update(candidate, writeRequest(request)), checked.warnings());
+        var warnings = queries.warnings(checked, issuer(), id);
+        return saved(dao.update(candidate, writeRequest(request)), warnings);
     }
 
     @Transactional

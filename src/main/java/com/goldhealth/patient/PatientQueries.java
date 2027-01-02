@@ -22,10 +22,10 @@ import static com.goldhealth.patient.PatientProblem.Kind.*;
 @Component
 @Profile("storage")
 public final class PatientQueries {
-    private static final Set<String> FILTERS = Set.of("_id", "_lastUpdated", "active", "address",
+    public static final Set<String> FHIR_FILTERS = Set.of("_id", "_lastUpdated", "active", "address",
             "address-city", "address-country", "address-postalcode", "address-state", "address-use",
             "birthdate", "death-date", "deceased", "email", "family", "gender", "given", "identifier",
-            "language", "name", "phone", "telecom", "gh-q", "gh-phone", "gh-email");
+            "language", "name", "phone", "telecom");
     private static final Set<String> SORTS = Set.of("family", "given", "birthdate", "_lastUpdated", "_id");
 
     private final IFhirResourceDao<Patient> dao;
@@ -77,17 +77,38 @@ public final class PatientQueries {
         var caller = authorization.authorize(SEARCH);
         var map = input.clone();
         fields.authorizeSearch(map.keySet());
-        if (!FILTERS.containsAll(map.keySet()) || !map.getIncludes().isEmpty() || !map.getRevIncludes().isEmpty()
+        if (!map.keySet().stream().allMatch(key -> FHIR_FILTERS.contains(key)
+                || Set.of("gh-q", "gh-phone", "gh-email").contains(key))
+                || !map.getIncludes().isEmpty() || !map.getRevIncludes().isEmpty()
                 || map.getEverythingMode() != null || map.getAllChainsInOrder().stream()
                         .anyMatch(sort -> !SORTS.contains(sort.getParamName()))) {
             throw new PatientProblem(INVALID, "Patient");
         }
         // Count-only and paging use the same scoped candidates. Native totals can include R/V records.
         map.setCount(null);
+        map.setSummaryMode(null);
         map.setOffset(null);
         map.setLoadSynchronous(true);
         map.setSearchTotalMode(SearchTotalModeEnum.ACCURATE);
         return new Window(caller, dao.search(map, caller.request()), issuer, null);
+    }
+
+    /** Duplicate hints must never reveal a hidden Patient or a different tenant. */
+    List<PatientIssue> warnings(PatientValidation.Checked checked, String issuer, String currentId) {
+        if (!TenantAccess.current().grants().containsAll(Set.of("patient:read","patient:search","patient:read-sensitive")))
+            return checked.warnings();
+        for (var identifier : checked.candidate().getIdentifier()) {
+            if (issuer.equals(identifier.getSystem())) continue;
+            var query = SearchParameterMap.newSynchronous();
+            query.add("identifier", new ca.uhn.fhir.rest.param.TokenParam(identifier.getSystem(), identifier.getValue()));
+            var matches = search(query, issuer).read(0, 2).rows();
+            if (matches.stream().anyMatch(p -> !p.getIdElement().getIdPart().equals(currentId))) {
+                var warnings = new ArrayList<>(checked.warnings());
+                warnings.add(PatientIssue.externalDuplicate());
+                return warnings;
+            }
+        }
+        return checked.warnings();
     }
 
     public record Page(int total, List<Patient> rows) {

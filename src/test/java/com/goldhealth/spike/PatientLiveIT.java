@@ -30,7 +30,9 @@ class PatientLiveIT {
         }
         var login = db.runtime();
         var config = Map.<String,Object>ofEntries(
-                Map.entry("server.port", 8444), Map.entry("server.ssl.enabled", true),
+                Map.entry("server.address", "127.0.0.1"),
+                Map.entry("server.port", Integer.parseInt(System.getenv().getOrDefault("GH_LIVE_PORT", "8444"))),
+                Map.entry("server.ssl.enabled", true),
                 Map.entry("server.ssl.certificate", "file:" + dir.resolve("tls.crt")),
                 Map.entry("server.ssl.certificate-private-key", "file:" + dir.resolve("tls.key")),
                 Map.entry("spring.datasource.url", login.getUrl()), Map.entry("spring.datasource.username", login.getUsername()),
