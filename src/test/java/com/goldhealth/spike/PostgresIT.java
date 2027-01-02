@@ -99,19 +99,19 @@ class PostgresIT {
                 .run("--spring.main.allow-circular-references=true");
     }
 
-    private static IInterceptorService tenantHooks(ConfigurableApplicationContext app) {
+    static IInterceptorService tenantHooks(ConfigurableApplicationContext app) {
         // HAPI loads global SearchParameter definitions using an internal request.
         app.getBean(ISearchParamRegistry.class).getActiveSearchParams("Patient");
         return app.getBean(IInterceptorService.class);
     }
 
-    private static Patient synthetic(String value) {
+    static Patient synthetic(String value) {
         var patient = new Patient().setActive(true);
         patient.addName().setFamily(value);
         return patient;
     }
 
-    private static void checkPage(IFhirResourceDao<Patient> dao, SpikeTenant tenant, String expected) {
+    static void checkPage(IFhirResourceDao<Patient> dao, SpikeTenant tenant, String expected) {
         var page = dao.search(SearchParameterMap.newSynchronous("family", new StringParam("Synthetic")),
                 tenant.request());
         assertEquals(1, page.size());

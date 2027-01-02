@@ -3,6 +3,36 @@
 set -eu
 cd "$(dirname "$0")/../.."
 umask 077
+test_class=PostgresIT
+if [ "${1:-}" = "--live" ] || [ "${1:-}" = "--serve" ]; then
+  test_class=PatientLiveIT
+  if [ "$1" = "--serve" ]; then export GH_LIVE_SERVE=1; fi
+  shift
+  : "${GH_KEYCLOAK_TEST_DIR:?Set the private Keycloak fixture directory}"
+  if [ "$test_class" = PatientLiveIT ] && [ "${GH_LIVE_SERVE:-}" != 1 ]; then
+    python3 -B src/test/keycloak.py "$GH_KEYCLOAK_TEST_DIR" refresh
+  fi
+  python3 -B src/test/live-accounts.py "$GH_KEYCLOAK_TEST_DIR" setup
+  set -- "-Djavax.net.ssl.trustStore=$GH_KEYCLOAK_TEST_DIR/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit "$@"
+elif [ "${1:-}" = "--patient-audit" ]; then
+  test_class=PatientAuditIT
+  shift
+elif [ "${1:-}" = "--keycloak" ]; then
+  test_class=KeycloakIT
+  shift
+  : "${GH_KEYCLOAK_TEST_DIR:?Set the private Keycloak fixture directory}"
+  python3 src/test/keycloak.py "$GH_KEYCLOAK_TEST_DIR" refresh
+  set -- "-Djavax.net.ssl.trustStore=$GH_KEYCLOAK_TEST_DIR/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit "$@"
+elif [ "${1:-}" = "--tenant-security" ]; then
+  test_class=TenantSecurityIT
+  shift
+elif [ "${1:-}" = "--durable-search" ]; then
+  test_class=DurableSearchIT
+  shift
+elif [ "${1:-}" = "--schema-owners" ]; then
+  test_class=SchemaOwnersIT
+  shift
+fi
 unset PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS PGDATABASE PGPORT PGHOST PGUSER PGDATA
 if [ -z "${PG17_BIN:-}" ]; then
   for dir in /opt/homebrew/opt/postgresql@17/bin /usr/local/opt/postgresql@17/bin /usr/lib/postgresql/17/bin; do
@@ -63,4 +93,7 @@ else
   GH_SPIKE_PORT=${GH_SPIKE_PORT#127.0.0.1:}
 fi
 export GH_SPIKE_PORT
-mvn "$@" -Ppg17-spike -Dtest=PostgresIT test
+if [ "$test_class" = SchemaOwnersIT ]; then
+  mvn "$@" -DskipTests package
+fi
+mvn "$@" -Ppg17-spike -Dtest="$test_class" test

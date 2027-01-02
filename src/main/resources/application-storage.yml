@@ -1,0 +1,7 @@
+spring:
+  main:
+    web-application-type: none
+  datasource:
+    username: gh_runtime
+    hikari:
+      schema: hapi
