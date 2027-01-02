@@ -137,6 +137,19 @@ def validation_and_duplicates():
         detail, _ = call(fhir,status,'POST',dict(resource,managingOrganization={'reference':ref}))
         if status==422:
             assert detail['issue'][0]['details']['coding'][0]['code']=='GH-PAT-054'
+    for kind in ('Practitioner','PractitionerRole','Organization','RelatedPerson','Person'):
+        call('/fhir/'+kind,404)
+        call('/fhir/'+kind,404,'POST',{'resourceType':kind})
+        reference = {'reference':kind+'/1'}
+        if kind in ('RelatedPerson','Person'):
+            linked = dict(resource,link=[{'other':reference,'type':'seealso'}])
+            call(fhir,422 if kind=='RelatedPerson' else 400,'POST',linked)
+        else:
+            call(fhir,422,'POST',dict(resource,generalPractitioner=[reference]))
+        call(rest,400,'POST',dict(draft,managingOrganization=reference))
+    call(fhir,422,'POST',dict(resource,contact=[{'organization':{'display':'Synthetic'}}]))
+    call(fhir,422,'POST',dict(resource,identifier=[dict(external,assigner={'reference':'Organization/1'})]))
+    call(rest,422,'POST',dict(draft,contacts=[{'organization':{'reference':'Organization/1'}}]))
     call(rest,422,'POST',dict(draft,identifiers=[dict(external,assigner={'reference':'Organization/1'})]))
     assert call(rest+'?family=ValidationFixture',200)[0]['page']['totalElements']==0
     first, _ = call(rest,201,'POST',draft)
@@ -254,7 +267,7 @@ def concurrent_writes():
                 return call(fhir+key,(204,412,410),'DELETE',**headers)
         else:
             def left():
-                return call(rest+key,(200,409),'PUT',{'names':[{'family':'RestRace'}]},**headers)
+                return call(rest+key,(200,409),'PUT',{'names':[{'family':'RestRace'}]},token='alpha-editor',**headers)
             def right():
                 modified = dict(initial,name=[dict(initial['name'][0],family='FhirRace')])
                 return call(fhir+key,(200,412),'PUT',modified,**headers)

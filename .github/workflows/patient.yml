@@ -1,0 +1,53 @@
+name: Patient integration
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  patient:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: gh-fhir-core
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: gh-fhir-core
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: duyvang264/gh-app
+          ref: 5b45c036bcc1e73003483af45ae9d283fe055ff4
+          path: gh-app
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: gh-app/.nvmrc
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-17
+          npm install --global npm@11.21.3
+          cd ../gh-app
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+          cp .env.example .env.local
+      - name: Verify isolated storage, HTTP and browser flows
+        env:
+          PG17_BIN: /usr/lib/postgresql/17/bin
+        run: |
+          umask 077
+          export GH_KEYCLOAK_TEST_DIR="$PWD/target/kcdev"
+          export TMPDIR="$(mktemp -d)"
+          mkdir -p "$GH_KEYCLOAK_TEST_DIR"
+          curl -fsSL https://repo.maven.apache.org/maven2/org/keycloak/keycloak-quarkus-dist/26.8.4/keycloak-quarkus-dist-26.8.4.tar.gz -o "$TMPDIR/kc.tar.gz"
+          echo "2668ac3b86df262d3ee1356ab90610606d2648ef7f0cce7b718d62be52e9f9cd  $TMPDIR/kc.tar.gz" | sha256sum -c -
+          tar -xzf "$TMPDIR/kc.tar.gz" -C "$GH_KEYCLOAK_TEST_DIR"
+          bash src/test/sprint-01-ci.sh
