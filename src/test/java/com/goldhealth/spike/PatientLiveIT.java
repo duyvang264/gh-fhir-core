@@ -53,6 +53,16 @@ class PatientLiveIT {
             }
             verify(dir);
             var admin = db.admin();
+            assertEquals(0, admin.queryForObject("""
+                    select count(*) from (
+                      select tenant_id,resource_id,version_after
+                      from platform.gh_audit_event where version_after is not null
+                      group by tenant_id,resource_id,version_after having count(*) <> 1
+                    ) duplicates
+                    """, Integer.class));
+            assertEquals(admin.queryForObject("select count(*) from hapi.hfj_res_ver", Integer.class),
+                    admin.queryForObject("select count(*) from platform.gh_audit_event where version_after is not null",
+                            Integer.class));
             assertEquals(1, admin.queryForObject("""
                     select count(*) from platform.gh_audit_event where action='delete'
                     and version_before='5' and version_after='6' and tenant_id='ALPHA'
@@ -65,9 +75,13 @@ class PatientLiveIT {
             platform.update("update platform.tenant_membership set active=false where subject_id=?", editor.path("subject").asText());
             verify(dir, "revoked");
             var previous = admin.queryForObject("select count(*) from hapi.hfj_res_ver", Integer.class);
+            var counters = admin.queryForList("select * from platform.mrn_counter order by partition_id");
+            var events = admin.queryForObject("select count(*) from platform.gh_audit_event", Integer.class);
             admin.execute("revoke insert on platform.gh_audit_event from gh_runtime");
             verify(dir, "audit-failure");
             assertEquals(previous, admin.queryForObject("select count(*) from hapi.hfj_res_ver", Integer.class));
+            assertEquals(counters, admin.queryForList("select * from platform.mrn_counter order by partition_id"));
+            assertEquals(events, admin.queryForObject("select count(*) from platform.gh_audit_event", Integer.class));
         }
     }
 

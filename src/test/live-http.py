@@ -1,6 +1,8 @@
 """Local HTTPS integration checks using PKCE tokens from the isolated development realm."""
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import sys
 import urllib.error
 import urllib.request
@@ -25,19 +27,23 @@ def call(path, status, method='GET', data=None, token='alpha-admin', **headers):
     with response:
         raw = response.read()
         body = json.loads(raw) if raw else None
-        if response.status != status:
+        if response.status not in (status if isinstance(status, tuple) else (status,)):
             print('Unexpected status', method, path.split('?')[0].split('/')[1:3], response.status, 'expected', status,
                   'line', sys._getframe(1).f_lineno,
                   file=sys.stderr)
             raise AssertionError('HTTP contract ' + str(response.status))
-        if status >= 400:
+        if response.status >= 400:
             assert response.headers.get('X-Request-Id')
             if path.startswith('/fhir'):
                 assert body['resourceType'] == 'OperationOutcome' and body['issue']
                 assert response.headers.get_content_type() == 'application/fhir+json'
+                if response.status == 412:
+                    assert body['issue'][0]['details']['coding'][0]['code'] == 'GH-PAT-004'
             else:
-                assert body['status'] == status and body['errors']
+                assert body['status'] == response.status and body['errors']
                 assert response.headers.get_content_type() == 'application/problem+json'
+                if response.status == 409:
+                    assert body['errors'][0]['code'] == 'GH-PAT-004'
         return body, response.headers
 
 def capability():
@@ -199,6 +205,85 @@ def negative_routes():
     call(rest+key,400,'PUT',dict(draft,version=2),**{'If-Match':'W/"3"'})
     print('Verified negative authorization, malformed requests and search controls')
 
+def race(*actions):
+    barrier = Barrier(len(actions), timeout=10)
+    def perform(action):
+        barrier.wait()
+        return action()
+    with ThreadPoolExecutor(max_workers=len(actions)) as pool:
+        return list(pool.map(perform, actions))
+
+def concurrent_writes():
+    def create(index):
+        token = 'alpha-admin' if index % 2 == 0 else 'beta-admin'
+        name = [{'family':'AllocationRace'}]
+        if index % 4 < 2:
+            saved, _ = call(rest,201,'POST',{'names':name},token=token)
+            mrn = saved['identifiers'][0]
+        else:
+            saved, _ = call(fhir,201,'POST',{'resourceType':'Patient','name':name},token=token)
+            mrn = saved['identifier'][0]
+        return token, saved['id'], mrn['value']
+    created = race(*(lambda index=index: create(index) for index in range(8)))
+    for token in ('alpha-admin','beta-admin'):
+        own = [(id, number) for actor,id,number in created if actor==token]
+        assert len({number for _,number in own})==4
+        assert call(rest+'?family=AllocationRace',200,token=token)[0]['page']['totalElements']==4
+        assert call(fhir+'?family=AllocationRace',200,token=token)[0]['total']==4
+        for actor,id,_ in created:
+            if actor!=token:
+                for path in (rest,fhir):
+                    call(path+'/'+id,404,token=token)
+        for id,number in own:
+            assert call(rest+'/'+id,200,token=token)[0]['identifiers'][0]['value']==number
+        call(rest+'/'+own[0][0],204,'DELETE',token=token,**{'If-Match':'W/"1"'})
+        replacement = create(0 if token=='alpha-admin' else 1)
+        assert replacement[2] not in {number for _,number in own}
+
+    for deleting in (False,True):
+        initial, _ = call(fhir,201,'POST',{'resourceType':'Patient','name':[{'family':'Concurrent',
+            '_family':{'extension':[{'url':'https://example.invalid/family','valueString':'Preserved'}]}}],
+            'multipleBirthInteger':2,'contact':[{'name':{'family':'Protected'}}]})
+        key = '/'+initial['id']
+        original = initial['identifier']
+        headers = {'If-Match':'W/"1"'}
+        if deleting:
+            def left():
+                return call(rest+key,(204,409,404),'DELETE',**headers)
+            def right():
+                return call(fhir+key,(204,412,410),'DELETE',**headers)
+        else:
+            def left():
+                return call(rest+key,(200,409),'PUT',{'names':[{'family':'RestRace'}]},**headers)
+            def right():
+                modified = dict(initial,name=[dict(initial['name'][0],family='FhirRace')])
+                return call(fhir+key,(200,412),'PUT',modified,**headers)
+        results = race(left,right)
+        assert sum(body is None if deleting else 'id' in body for body,_ in results)==1
+        history, _ = call(fhir+key+'/_history',200)
+        assert history['total']==2
+        if deleting:
+            call(fhir+key,410)
+            call(rest+key,404)
+            assert history['entry'][0]['request']['method']=='DELETE'
+        else:
+            current, _ = call(fhir+key,200)
+            assert current['meta']['versionId']=='2' and current['identifier']==original
+            assert current['multipleBirthInteger']==2 and current['contact']==initial['contact']
+            assert current['name'][0]['_family']==initial['name'][0]['_family']
+            assert current['name'][0]['family'] in ('RestRace','FhirRace')
+            same, _ = call(fhir+key,200,'PUT',current,**{'If-Match':'W/"2"'})
+            assert same['meta']['versionId']=='3'
+            dto, _ = call(rest+key,200)
+            identical, _ = call(rest+key,200,'PUT',dto,**{'If-Match':'W/"3"'})
+            assert identical['version']==4
+            assert call(fhir+key,200)[0]['name']==current['name']
+            call(rest+key,409,'PUT',{'names':[{'family':'Stale'}]},**headers)
+            call(fhir+key,412,'PUT',initial,**headers)
+        events, _ = call(rest+key+'/audit',200,token='alpha-auditor')
+        assert sum(e['action']==('delete' if deleting else 'update') for e in events)==(1 if deleting else 3)
+    print('Verified two-tenant allocation, update/delete races and identical PUT')
+
 def run():
     call(rest, 401, token=None)
     for path in (rest, fhir):
@@ -305,6 +390,7 @@ def run():
     contract()
     validation_and_duplicates()
     negative_routes()
+    concurrent_writes()
 
 if __name__ == '__main__':
     if len(sys.argv) == 2:
