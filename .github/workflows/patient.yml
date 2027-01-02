@@ -1,5 +1,7 @@
 name: Patient integration
 on:
+  push:
+    branches: [sprint-1/bf-10-12]
   pull_request:
   workflow_dispatch:
 permissions:
