@@ -93,9 +93,9 @@ The owner approved the sequence below on 2026-12-29. P0 blocks the stated milest
 | 2 / BF-20 | Done · P0 | Security + Backend · BF-11 | Use Spring Security resource server on both paths. Validate issuer, audience, signature and time bounds. Bind one verified tenant to a provisioned partition. Exercise expired, wrong audience, unknown membership, forged scope and service cases. No Patient DAO access for rejected identity. |
 | 2 / BF-21 | Done · P0 | Backend + FHIR · BF-20 | Share action, field and reference policy, R4 instance validator and terminology support. Authorize before disclosure, validate final candidate before Patient rules. Test malformed input, gated references, hidden fields and denied filters. Check safe Problem Details and OperationOutcome including pre-servlet failures and correlation IDs. |
 | 2 / BF-22 | Done · P0 | Backend + Security · BF-20 | Append platform audit in the HAPI transaction. Trace hook order and commit. Inject audit failure and late rollback, assert zero committed change or success event. Verify independent denial audit, projected read/search outcomes, restricted audit reads and no sensitive logs. |
-| 3 / BF-30 | In Progress · P0 | Patient team · BF-12/21/22 | During Sprint 1 wire only approved Patient interactions via generated provider and MVC service on the same DAO. Run both directions over HTTP. Compare metadata to direct routes, history, soft delete, protected round trips and paging. Reject unapproved conditional writes, upsert and restore. |
-| 3 / BF-31 | Planned · P0 | QA + Backend · BF-30 | Race REST and FHIR using one version and a synchronization barrier. Assert one commit, one version increment and one success audit. Check stale responses against approved contract, identical PUT, delete races and unchanged hidden content. Run all negative tenant cases on both paths. |
-| 3 / BF-32 | Planned · P0 | Tech lead + QA · BF-31 | Archive sanitized CI results with revision, versions, migrations, grants, recovery, cache and HTTP matrix. Repeat baseline and packaged tests on isolated PostgreSQL 17. Review remaining risks before recommending production. Sprint DoD still applies. |
+| 3 / BF-30 | Completed locally · P0 | Patient team · BF-12/21/22 | During Sprint 1 wire only approved Patient interactions via generated provider and MVC service on the same DAO. Run both directions over HTTP. Compare metadata to direct routes, history, soft delete, protected round trips and paging. Reject unapproved conditional writes, upsert and restore. |
+| 3 / BF-31 | Completed locally · P0 | QA + Backend · BF-30 | Race REST and FHIR using one version and a synchronization barrier. Assert one commit, one version increment and one success audit. Check stale responses against approved contract, identical PUT, delete races and unchanged hidden content. Run all negative tenant cases on both paths. |
+| 3 / BF-32 | In Progress · P0 | Tech lead + QA · BF-31 | Archive sanitized CI results with revision, versions, migrations, grants, recovery, cache and HTTP matrix. Repeat baseline and packaged tests on isolated PostgreSQL 17. Review remaining risks before recommending production. Sprint DoD still applies. |
 | 4 / BF-40 | Deferred · P1 | Platform lead · BF-32 | Revisit distributed full-text indexing and horizontal cache coordination before multi-node rollout or new search requirements. Until reviewed, restrict deployment to proven topology and filters. Require failover, rebuild and cross-node isolation tests before expansion. |
 
 ### Foundation risk decisions
@@ -361,4 +361,25 @@ REST returns Problem Details and FHIR returns OperationOutcome. Stale writes ret
 
 **Frontend contract verification.** With the proxy and --serve running, run `node src/test/gh-app-contract.mjs` using Node with TypeScript stripping support. It imports the sibling gh-app Zod schemas directly. It creates one synthetic record, verifies list, detail, matching FHIR ID and the conflict code, then soft-deletes the record. Passed on Node 25.2.1. The browser login and Playwright flow are FE-04 work.
 
-**Evidence.** `GH_VERIFY_PROXY=1 sh src/test/pg17.sh --live -o` with the proxy active passed on PostgreSQL 17.12 and Keycloak 26.8.4. Tested bidirectional writes, scoped reads, CORS, conditional GET, role changes, historical projection, page replay, validation, deletion and audit. Invalid credentials and unauthorized requests failed before disclosure. An unavailable audit sink suppressed reads and rolled back writes. BF-30 remains in progress for the remaining contract cases, including complete metadata comparison, FHIR search modifiers and response preferences. FE-04 can start API integration and wire the browser session. Maven package passed 26/26. TenantSecurityIT, PatientAuditIT, KeycloakIT, SchemaOwnersIT and PatientLiveIT each passed 1/1.
+**Evidence.** `GH_VERIFY_PROXY=1 sh src/test/pg17.sh --live -o` with the proxy active passed on PostgreSQL 17.12 and Keycloak 26.8.4. Tested bidirectional writes, scoped reads, CORS, conditional GET, role changes, historical projection, page replay, validation, deletion and audit. Invalid credentials and unauthorized requests failed before disclosure. An unavailable audit sink suppressed reads and rolled back writes. The January 2 run below extends this baseline. Maven package passed 26/26. TenantSecurityIT, PatientAuditIT, KeycloakIT, SchemaOwnersIT and PatientLiveIT each passed 1/1.
+
+### BF-30 to BF-32 verification
+
+**2027-01-02 · BF-30 · adb38ac.** [PatientLiveIT](src/test/java/com/goldhealth/spike/PatientLiveIT.java) and [HTTP checks](src/test/live-http.py) passed against Keycloak 26.8.4 and PostgreSQL 17.12. The generated provider publishes Patient alone, seven interactions, validate, 21 filters, OAuth, versioned updates and JSON. Checked strict and lenient handling, count-only results, search modifiers, return preferences, conditional write denials, masked reads, cross-tenant access and visible duplicate warnings. REST and FHIR use the same DAO.
+
+**BF-31 · 499317b.** Two clients synchronized at a barrier for update and delete. Each race produced one committed change. Tested stale REST 409 and FHIR 412, identical PUT on both APIs, protected fields, nested extensions and post-delete history. Eight simultaneous creates across two tenants and both APIs produced distinct MRNs within each tenant. Verified non-reuse after deletion and counted one audit event per stored version. Blocking audit INSERT left counters, version rows and events unchanged. SchemaOwnersIT exercised restart and recovery on the disposable baseline.
+
+**BF-32 · In progress · 7f2316c.** Java 21.0.10, Spring Boot 3.5.0, HAPI 8.2.0, PostgreSQL 17.12. The local matrix passed on 499317b. Two further PatientLiveIT runs passed after adding unserved references and using the restricted editor for the REST race. The [workflow](.github/workflows/patient.yml) and [runner](src/test/sprint-01-ci.sh) passed actionlint and bash syntax checks. The workflow pins gh-app 5b45c03 and runs the browser with the same disposable cluster. Integrated GitHub Actions evidence and review remain open.
+
+```sh
+export GH_KEYCLOAK_TEST_DIR="$PWD/target/kcdev" PG17_BIN="$PWD/target/native17/bin"
+export GH_LIVE_PORT=8445
+mvn -B -o package
+sh src/test/pg17.sh -o
+for mode in schema-owners durable-search tenant-security patient-audit keycloak live
+do
+  sh src/test/pg17.sh "--$mode" -o
+done
+```
+
+Maven passed 26/26. PostgresIT, SchemaOwnersIT, DurableSearchIT, TenantSecurityIT, PatientAuditIT, KeycloakIT and PatientLiveIT each passed 1/1. The repeat Maven package and TenantSecurityIT also passed after adding contradictory partition ID/name pairs. HAPI rejected both combinations before selecting a partition. The alternate port isolates HTTP checks from the existing frontend development server. Run with the development realm already provisioned. Only test counts and versions belong in shared evidence.

@@ -157,6 +157,14 @@ class TenantSecurityIT extends SecurityRequests {
                         assertThrows(ForbiddenOperationException.class, () -> dao.search(SearchParameterMap.newSynchronous(),
                                 access.request().setRequestPartitionId(scope)).size());
                     }
+                    // HAPI rejects contradictory ID/name pairs before the selected-partition hook.
+                    for (var scope : List.of(RequestPartitionId.fromPartitionIdAndName(101, "BETA"),
+                            RequestPartitionId.fromPartitionIdAndName(102, "ALPHA"))) {
+                        var mismatch = assertThrows(org.springframework.dao.InvalidDataAccessApiUsageException.class,
+                                () -> dao.search(SearchParameterMap.newSynchronous(),
+                                        access.request().setRequestPartitionId(scope)).size());
+                        assertInstanceOf(IllegalArgumentException.class, mismatch.getMostSpecificCause());
+                    }
                 });
                 request(path, beta, 200, () -> {
                     var access = TenantAccess.current();
