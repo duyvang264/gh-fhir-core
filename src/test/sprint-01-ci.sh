@@ -22,6 +22,22 @@ check() {
   shift
   if ! "$@" > "$TMPDIR/$label.log" 2>&1; then
     echo "$label failed" >&2
+    # Export only source locations and HTTP status numbers, never raw fixture logs.
+    python3 - "$TMPDIR/$label.log" <<'PY'
+from pathlib import Path
+import re, sys
+log = Path(sys.argv[1]).read_text(errors='replace')
+locations = re.findall(r'File "(?:.*?/)?(keycloak|live-http|live-accounts)\.py", line (\d+)', log)
+statuses = re.findall(r'HTTP Error (\d{3})', log)
+errors = re.findall(r'^(?:[\w.]+\.)?([A-Za-z]+(?:Error|Exception)):', log, re.M)
+if errors:
+    print(f'::error::Exception type {errors[-1]}')
+if locations:
+    name, line = locations[-1]
+    print(f'::error::Fixture failure in {name}.py line {line}')
+if statuses:
+    print(f'::error::HTTP status {statuses[-1]}')
+PY
     return 1
   fi
   echo "$label passed"
